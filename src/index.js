@@ -123,7 +123,7 @@ const basicAuthInstructions = tokenProvider ? [] : [
 	"Do not run it yourself: it creates an OAuth application on their instance and requires them to confirm and approve access.",
 ];
 const server = new McpServer(
-	{ name: "sn-mcp-bridge", version: "1.5.0" },
+	{ name: "sn-mcp-bridge", version: "1.6.0" },
 	{
 		instructions: [
 			"ServiceNow is a record-based development platform. All development artifacts — script includes, business rules, client scripts, UI actions, ACLs, UI policies, scheduled jobs, and more — are records in system tables. Creating, reading, updating, and deleting these records through the CRUD tools IS how you develop on the platform. There is no separate 'code layer'; the Table API is the development API.",
