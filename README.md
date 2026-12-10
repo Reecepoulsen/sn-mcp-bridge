@@ -165,6 +165,8 @@ These apply only to Basic Auth, and `USERNAME` and `PASSWORD` are still required
 
 ## Quick Start
 
+The configs below use Basic Auth to get you connected. Once that works, you can [switch to OAuth with one command](#switching-from-basic-auth-with-one-command).
+
 ### Claude Code
 
 Add to `.mcp.json` in your project root (only available in that project) or `~/.claude/claude_code_config.json` (available in all projects):
