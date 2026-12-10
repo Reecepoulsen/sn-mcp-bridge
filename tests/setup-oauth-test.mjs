@@ -82,6 +82,8 @@ const run = (url, answer = true) => setupOAuth({
 	log: () => {},
 	isInteractive: true,
 	cwd: process.env.HOME,
+	// Never reach the real secret store from a test.
+	runSecretless: () => "",
 });
 
 test("without a terminal: refuses before contacting the instance", async (t) => {

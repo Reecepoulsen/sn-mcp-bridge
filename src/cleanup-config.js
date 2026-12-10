@@ -1,11 +1,13 @@
 /**
  * Removes an instance's username and password from a project's MCP client config once OAuth has
  * replaced them. Only project-level JSON files are edited. No backup is written, because a backup
- * would keep a copy of the password on disk.
+ * would keep a copy of the password on disk. Secrets stored in secretless-ai are removed only after
+ * a separate confirmation.
  */
 
 import fs from "node:fs";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
 
 const CONFIG_FILES = [".mcp.json", ".cursor/mcp.json", ".vscode/mcp.json"];
 
@@ -157,22 +159,91 @@ export function planCleanup({ instance, cwd, entry }) {
 }
 
 /**
+ * @name secretless
+ * @description Runs a secretless-ai command, as its help documents, without ever downloading it.
+ * @param {string[]} args - Arguments to secretless-ai
+ * @returns {string} The command's output
+ */
+function secretless(args) {
+	return execFileSync("npx", ["--no-install", "secretless-ai", ...args], {
+		encoding: "utf8",
+		stdio: ["inherit", "pipe", "pipe"],
+	});
+}
+
+/**
+ * @name removeStoredSecrets
+ * @description Offers to delete this instance's username and password from the secretless-ai store.
+ * Does nothing when secretless-ai is not installed or holds neither, and keeps any that a project
+ * config still refers to.
+ * @param {object} options
+ * @param {string} options.instance - The instance URL
+ * @param {string} options.cwd - The project directory
+ * @param {function} options.confirm - Asks the user to approve; resolves to a boolean
+ * @param {function} options.log - Writes a line of progress
+ * @param {function} options.run - Runs a secretless-ai command
+ */
+async function removeStoredSecrets({ instance, cwd, confirm, log, run }) {
+	let stored;
+	try {
+		stored = run(["secret", "list"]).split("\n").map((line) => line.trim());
+	} catch {
+		return;
+	}
+
+	const configs = [...CONFIG_FILES, ".codex/config.toml"]
+		.map((relative) => path.join(cwd, relative))
+		.filter((file) => fs.existsSync(file))
+		.map((file) => fs.readFileSync(file, "utf8"))
+		.join("\n");
+
+	// Only the instance's own names. SN_USERNAME and SN_PASSWORD could belong to any instance.
+	const found = credentialNames(instance).slice(0, 2).filter((name) => stored.includes(name));
+	const inUse = found.filter((name) => configs.includes(name));
+	const unused = found.filter((name) => !inUse.includes(name));
+
+	if (inUse.length) log(`\nKeeping ${inUse.join(" and ")} in secretless-ai: a config in this project still refers to it.`);
+	if (unused.length === 0) return;
+
+	log(`\nsecretless-ai still stores ${unused.join(" and ")}.`);
+	log("Deleting cannot be undone. Anything else on this machine that uses them, such as another project, will stop working,");
+	log("and you would need to store them again to rerun setup from scratch.\n");
+
+	if (!(await confirm("Delete them from secretless-ai? [y/N] "))) {
+		log("Left your stored secrets in place.");
+		return;
+	}
+
+	for (const name of unused) {
+		try {
+			run(["secret", "rm", name]);
+			log(`Removed ${name}.`);
+		} catch (error) {
+			log(`Could not remove ${name}. Run: npx secretless-ai secret rm ${name} (${error.message})`);
+		}
+	}
+}
+
+/**
  * @name cleanupConfigs
- * @description Shows the planned config edits and applies them if the user agrees.
+ * @description Shows the planned config edits and applies them if the user agrees, then offers to
+ * delete the stored secrets that are no longer referenced.
  * @param {object} options
  * @param {string} options.instance - The instance URL
  * @param {string} options.cwd - The project directory
  * @param {string} options.entry - Path of the running entry script
  * @param {function} options.confirm - Asks the user to approve; resolves to a boolean
  * @param {function} options.log - Writes a line of progress
+ * @param {function} [options.run] - Runs a secretless-ai command
  * @returns {boolean} True when files were changed
  */
-export async function cleanupConfigs({ instance, cwd, entry, confirm, log }) {
+export async function cleanupConfigs({ instance, cwd, entry, confirm, log, run = secretless }) {
 	const { files, changes, notes } = planCleanup({ instance, cwd, entry });
 	notes.forEach((note) => log(`Note: ${note}`));
 
 	if (changes.length === 0) {
 		log("No project MCP config entries need their password removed. Check any global configs yourself.");
+		await removeStoredSecrets({ instance, cwd, confirm, log, run });
 		return false;
 	}
 
@@ -181,7 +252,7 @@ export async function cleanupConfigs({ instance, cwd, entry, confirm, log }) {
 		log(`\n  ${file} → "${serverName}"\n  Before:\n${before}\n  After:\n${after}`);
 	}
 	log("\nNo backup is kept. To go back to Basic Auth you would have to add the credentials again.");
-	log("Stored secrets (keychain, shell profile) and global configs are not touched.\n");
+	log("Global configs and your shell profile are not touched.\n");
 
 	if (!(await confirm("Apply these changes? [y/N] "))) {
 		log("Left your config files unchanged.");
@@ -190,5 +261,6 @@ export async function cleanupConfigs({ instance, cwd, entry, confirm, log }) {
 
 	for (const { file, content } of files) fs.writeFileSync(file, content);
 	log("Updated. Restart or reconnect the MCP server to use the new config.");
+	await removeStoredSecrets({ instance, cwd, confirm, log, run });
 	return true;
 }

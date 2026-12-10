@@ -139,7 +139,7 @@ It has to be run by a person in an interactive terminal; piped input is refused.
 
 If any step fails, the new record is deleted and nothing changes locally.
 
-It then offers to remove the username and password for that instance from `.mcp.json`, `.cursor/mcp.json` and `.vscode/mcp.json` in the current folder, including from a `secretless-ai --only` list. It shows each change and asks before writing, and keeps no backup. Global configs, TOML files and stored secrets are left for you. Running the command again once OAuth is set up re-checks it and offers this cleanup.
+It then offers to remove the username and password for that instance from `.mcp.json`, `.cursor/mcp.json` and `.vscode/mcp.json` in the current folder, including from a `secretless-ai --only` list. It shows each change and asks before writing, and keeps no backup. Global configs and TOML files are left for you. If `secretless-ai` still stores that instance's username and password and nothing in the project refers to them, it asks separately whether to delete them (with `secretless-ai secret rm`). That can't be undone, and the store is shared by every project on your machine. Running the command again once OAuth is set up re-checks it and offers this cleanup.
 
 This needs the `admin` role and changes the instance, so think before running it against production. The client secret is kept in a plain file readable only by your user. OAuth variables, when set, take precedence over that file. To go back to Basic Auth, remove the instance's entry from `config.json` and delete the application under **System OAuth → Application Registry**.
 

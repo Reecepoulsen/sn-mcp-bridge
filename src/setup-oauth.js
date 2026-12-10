@@ -115,6 +115,7 @@ async function assertScriptRuns(client) {
  * @param {boolean} [options.isInteractive] - Whether a person is at a terminal to confirm
  * @param {string} [options.cwd] - Project directory whose MCP configs can be cleaned up
  * @param {string} [options.entry] - Path of the running entry script
+ * @param {function} [options.runSecretless] - Runs a secretless-ai command during cleanup
  * @returns {boolean} True when OAuth is set up, false when the user declined
  */
 export async function setupOAuth({
@@ -128,6 +129,7 @@ export async function setupOAuth({
 	isInteractive = Boolean(process.stdin.isTTY && process.stderr.isTTY),
 	cwd = process.cwd(),
 	entry = process.argv[1],
+	runSecretless,
 }) {
 	// The confirmation is only meaningful if a person answers it, so piped input is refused.
 	if (!isInteractive) {
@@ -135,7 +137,7 @@ export async function setupOAuth({
 	}
 	// The password is only removed after OAuth has just been shown to work. A failure to tidy up
 	// config files does not undo a successful setup.
-	const cleanUp = () => cleanupConfigs({ instance, cwd, entry, confirm, log })
+	const cleanUp = () => cleanupConfigs({ instance, cwd, entry, confirm, log, run: runSecretless })
 		.catch((error) => log(`Could not clean up your MCP config; remove the username and password yourself. (${error.message})`));
 
 	const stored = readStoredOAuth(instance);
