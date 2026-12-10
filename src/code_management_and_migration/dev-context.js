@@ -291,6 +291,66 @@ async function applyContext(client, userSysId, scopeSysId, updateSetSysId) {
 	await upsertPreference(client, userSysId, prefNameForScope(scopeSysId), updateSetSysId);
 }
 
+/**
+ * @name planGlobalContext
+ * @description Works out what has to change for the caller's next insert to land in Global.
+ * @param {object} client - The SnClient instance
+ * @returns {{ userSysId: string, switchNeeded: boolean, updateSet: object|null }} updateSet is the
+ * Global update set that will be made current when a switch is needed
+ */
+export async function planGlobalContext(client) {
+	const user = await getCurrentUser(client);
+	const app = await readPreference(client, user.sys_id, PREF_CURRENT_APP);
+	// An absent preference means the user is already in Global.
+	if (!app?.value || app.value === GLOBAL_SCOPE_SYS_ID) {
+		return { userSysId: user.sys_id, switchNeeded: false, updateSet: null };
+	}
+
+	const remembered = await readPreference(client, user.sys_id, prefNameForScope(GLOBAL_SCOPE_SYS_ID));
+	const rememberedSet = remembered?.value ? await getUpdateSetBySysId(client, remembered.value) : null;
+	const updateSet = rememberedSet?.state === "in progress" && rememberedSet.application === GLOBAL_SCOPE_SYS_ID
+		? rememberedSet
+		: await findDefaultUpdateSet(client, GLOBAL_SCOPE_SYS_ID);
+
+	return { userSysId: user.sys_id, switchNeeded: true, updateSet };
+}
+
+/**
+ * @name withGlobalContext
+ * @description Runs a function with the caller switched to Global, then restores their application
+ * and update set. The preferences are per user, so their browser sees the switch while it lasts.
+ * @param {object} client - The SnClient instance
+ * @param {function} fn - The work to do in Global
+ * @param {function} [log] - Receives a warning if the original context cannot be restored
+ * @returns {any} Whatever fn returns
+ */
+export async function withGlobalContext(client, fn, log = console.error) {
+	const { userSysId, switchNeeded, updateSet } = await planGlobalContext(client);
+	if (!switchNeeded) return fn();
+
+	const originalApp = await readPreference(client, userSysId, PREF_CURRENT_APP);
+	const originalSet = await readPreference(client, userSysId, PREF_CURRENT_UPDATE_SET);
+
+	try {
+		await upsertPreference(client, userSysId, PREF_CURRENT_APP, GLOBAL_SCOPE_SYS_ID);
+		if (updateSet) await upsertPreference(client, userSysId, PREF_CURRENT_UPDATE_SET, updateSet.sys_id);
+		return await fn();
+	} finally {
+		// A failed restore must not hide the result of fn, so it is reported rather than thrown.
+		try {
+			await upsertPreference(client, userSysId, PREF_CURRENT_APP, originalApp.value);
+			if (originalSet) {
+				await upsertPreference(client, userSysId, PREF_CURRENT_UPDATE_SET, originalSet.value);
+			} else if (updateSet) {
+				const added = await readPreference(client, userSysId, PREF_CURRENT_UPDATE_SET);
+				if (added) await client.del(`/api/now/table/sys_user_preference/${added.sys_id}`);
+			}
+		} catch (error) {
+			log(`Warning: could not restore your application and update set; check them in ServiceNow. (${error.message})`);
+		}
+	}
+}
+
 // ── Context assembly ────────────────────────────────────────────────────────
 
 /**
