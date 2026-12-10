@@ -78,7 +78,7 @@ Call `get_dev_context` before writing to any `sys_metadata`-derived table — a 
 | `explore_syslog_transaction` | Trace all log entries for a single transaction ¹                               |
 | `explore_node_logs`          | Read node-level logs from the instance's log file browser ¹                    |
 
-¹ These four tools require a username and password — see [Authentication](#authentication). They are not registered when only OAuth credentials are configured.
+¹ These four tools need a UI session — see [Session-based tools](#session-based-tools).
 
 ## Authentication
 
@@ -122,11 +122,46 @@ Setting any one of `CLIENT_ID` / `CLIENT_SECRET` / `GRANT_TYPE` without the othe
 
 **Token storage.** Tokens are cached in `~/.sn-mcp-bridge/tokens.json` (directory `0700`, file `0600`), keyed by instance host and client ID so multiple instances coexist in one file. Subsequent runs reuse the cached refresh token with no browser interaction. When the refresh token expires (100 days by default on ServiceNow), the browser flow re-triggers automatically. Delete the file to force a fresh authorization.
 
-### Using both together
+### Switching from Basic Auth with one command
 
-OAuth only covers the REST/Table API. `execute_script`, `explore_syslog`, `explore_syslog_transaction`, and `explore_node_logs` hit ServiceNow UI endpoints (`sys.scripts.do`, `ui_page_process.do`) that need a form-login session, which a bearer token cannot provide.
+If Basic Auth already works for you, the bridge can create the OAuth app itself. Run this in a terminal with `SN_INSTANCE`, `USERNAME` and `PASSWORD` set:
 
-If you supply `USERNAME` and `PASSWORD` **alongside** the OAuth variables, REST traffic goes over OAuth and those four tools use the credentials for their session login. If you don't, the four tools are simply not registered — the assistant never sees them.
+```bash
+npx sn-mcp-bridge setup-oauth
+```
+
+It has to be run by a person in an interactive terminal; piped input is refused. In Basic Auth mode the server also tells connected AI assistants about this command, so they can point you to it. It tells you what it will create and asks for confirmation first. On yes, it:
+
+1. Creates an OAuth application (`oauth_entity` record) in the **global** scope, named `sn-mcp-bridge (<username>)`
+2. Opens your browser so you can approve access (including MFA)
+3. Runs a test script using the new token
+4. Saves the client ID and secret to `~/.sn-mcp-bridge/config.json` (file mode `0600`)
+
+If any step fails, the new record is deleted and nothing changes locally.
+
+It then offers to remove the username and password for that instance from `.mcp.json`, `.cursor/mcp.json` and `.vscode/mcp.json` in the current folder, including from a `secretless-ai --only` list. It shows each change and asks before writing, and keeps no backup. Global configs, TOML files and stored secrets are left for you. Running the command again once OAuth is set up re-checks it and offers this cleanup.
+
+This needs the `admin` role and changes the instance, so think before running it against production. The client secret is kept in a plain file readable only by your user. OAuth variables, when set, take precedence over that file. To go back to Basic Auth, remove the instance's entry from `config.json` and delete the application under **System OAuth → Application Registry**.
+
+### Session-based tools
+
+`execute_script`, `explore_syslog`, `explore_syslog_transaction`, and `explore_node_logs` call ServiceNow UI endpoints (`sys.scripts.do`, `ui_page_process.do`) rather than the REST API, so they need a UI session. The bridge builds one, caches it for up to 20 minutes, and follows your auth mode:
+
+- **OAuth** — the access token is used for these tools too, so no username or password is needed. MFA is completed in the browser during authorization. Your instance must accept OAuth tokens on UI endpoints; if it does not, these tools return an error.
+- **Basic Auth** — a `/login.do` form login. It cannot complete an MFA challenge.
+
+If a session is rejected, the tool returns an error and the script is **not** re-run automatically. The next call starts a new session.
+
+#### Basic Auth with MFA
+
+OAuth is the recommended fix. If you can't use it, you can reuse a session from your browser:
+
+| Variable                           | Required | Description                                                      |
+| ---------------------------------- | -------- | ---------------------------------------------------------------- |
+| `SN_<INSTANCE_NAME>_SESSION_COOKIE` | no       | The `Cookie` request header from a logged-in browser session     |
+| `SN_<INSTANCE_NAME>_SESSION_TOKEN`  | no       | That session's `g_ck` value; read from the instance when omitted |
+
+These apply only to Basic Auth, and `USERNAME` and `PASSWORD` are still required for REST calls. The cookie expires with the browser session, and it grants the same access as your login, so protect it like a password.
 
 ## Quick Start
 

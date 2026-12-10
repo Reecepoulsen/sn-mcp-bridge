@@ -31,7 +31,7 @@ if (!instance) {
 const inst = new URL(instance).hostname.split(".")[0].toUpperCase().replace(/-/g, "_");
 const pick = (n) => process.env[`SN_${inst}_${n}`] || process.env[`SN_${n}`];
 const expectOAuth = Boolean(pick("CLIENT_ID"));
-const expectSession = Boolean(pick("USERNAME") && pick("PASSWORD"));
+const expectSession = expectOAuth || Boolean(pick("USERNAME") && pick("PASSWORD"));
 
 console.log(`instance     ${instance}`);
 console.log(`env prefix   SN_${inst}_`);
@@ -73,7 +73,7 @@ try {
 	// 2. A real authenticated Table API read.
 	const q = await client.callTool({
 		name: "query_data",
-		arguments: { table: "sys_user", limit: 2, fields: ["user_name", "name"] },
+		arguments: { table: "sys_user", options: { limit: 2, fields: ["user_name", "name"] } },
 	});
 	const qText = q.content?.[0]?.text ?? "";
 	record("query_data on sys_user", !q.isError, q.isError ? qText.slice(0, 200) : `returned ${qText.length} bytes`);
@@ -82,16 +82,25 @@ try {
 	//    bearer token is being honored by the instance rather than an anonymous fallback.
 	const who = await client.callTool({
 		name: "query_data",
-		arguments: { table: "sys_user", query: "sys_id=javascript:gs.getUserID()", fields: ["user_name", "name", "time_zone"], limit: 1 },
+		arguments: { table: "sys_user", options: { encodedQuery: "sys_id=javascript:gs.getUserID()", fields: ["user_name", "name", "time_zone"], limit: 1 } },
 	});
 	const whoText = who.content?.[0]?.text ?? "";
 	record("resolved authenticated user", !who.isError, who.isError ? whoText.slice(0, 200) : whoText.replace(/\s+/g, " ").slice(0, 160));
 
-	// 4. Session path, only when credentials for it were supplied.
+	// 4. Session path: OAuth bearer or form login, depending on the configured mode.
 	if (expectSession) {
-		const s = await client.callTool({ name: "execute_script", arguments: { script: "gs.print('sn-mcp-bridge oauth smoke test');" } });
-		const sText = s.content?.[0]?.text ?? "";
-		record("execute_script (form-login session)", !s.isError && sText.includes("smoke test"), sText.replace(/\s+/g, " ").slice(0, 160));
+		const run = async (name, args) => {
+			const result = await client.callTool({ name, arguments: args });
+			return { failed: Boolean(result.isError), text: result.content?.[0]?.text ?? "" };
+		};
+		const summarize = (text) => text.replace(/\s+/g, " ").slice(0, 160);
+
+		const script = await run("execute_script", { script: "gs.print('hi');\ngs.print('line one\\nline two');" });
+		record("execute_script returns output", !script.failed && script.text.includes("hi"), summarize(script.text));
+		record("execute_script keeps multi-line output", script.text.includes("line two"), summarize(script.text));
+
+		const logs = await run("explore_node_logs", { minutesAgo: 5, maxRows: 5 });
+		record("explore_node_logs", !logs.failed && /"count": [1-9]/.test(logs.text), summarize(logs.text));
 	}
 
 	// 5. Token cache written with owner-only permissions.

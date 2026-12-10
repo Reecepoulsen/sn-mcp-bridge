@@ -3,11 +3,12 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { SnClient } from "./sn-client.js";
+import { SnClient, formatScriptResult } from "./sn-client.js";
 import { generateDBML } from "./dbml.js";
 import { describeCatalogItem } from "./catalog.js";
 import { OAuthProvider, DEFAULT_REDIRECT_URI } from "./oauth.js";
 import { ok, tableParams } from "./mcp-helpers.js";
+import { setupOAuth, setupOAuthCommand, readStoredOAuth, CONFIG_FILE } from "./setup-oauth.js";
 import { registerDevContextTools } from "./code_management_and_migration/dev-context.js";
 
 // ── Config ──────────────────────────────────────────────────────────────────
@@ -41,9 +42,38 @@ const envFor = (name) => process.env[`${prefix}_${name}`] || process.env[`SN_${n
 const username = envFor("USERNAME");
 const password = envFor("PASSWORD");
 
-const clientId = envFor("CLIENT_ID");
-const clientSecret = envFor("CLIENT_SECRET");
-const grantType = envFor("GRANT_TYPE");
+// `sn-mcp-bridge setup-oauth` is a one-off terminal command, not a server run.
+if (process.argv[2] === "setup-oauth") {
+	try {
+		const done = await setupOAuth({ instance: instanceURL, username, password, redirectUri: envFor("REDIRECT_URI") });
+		process.exit(done ? 0 : 1);
+	} catch (error) {
+		console.error(`sn-mcp-bridge: ${error.message}`);
+		process.exit(1);
+	}
+}
+
+let clientId = envFor("CLIENT_ID");
+let clientSecret = envFor("CLIENT_SECRET");
+let grantType = envFor("GRANT_TYPE");
+let redirectUri = envFor("REDIRECT_URI");
+
+// With no OAuth variables, use the app saved by setup-oauth, even if a password is still configured.
+let usingStoredOAuth = false;
+
+if (![clientId, clientSecret, grantType].some(Boolean)) {
+	try {
+		const stored = readStoredOAuth(instanceURL);
+		if (stored) {
+			({ clientId, clientSecret, redirectUri } = stored);
+			grantType = "authorization_code";
+			usingStoredOAuth = true;
+		}
+	} catch (error) {
+		console.error(`sn-mcp-bridge: ${error.message}`);
+		process.exit(1);
+	}
+}
 
 // OAuth is opt-in: presence of any OAuth var means the user intends the OAuth path, so a partial
 // set is an error rather than a silent fall-back to basic auth.
@@ -68,7 +98,7 @@ if (useOAuth) {
 		instance: instanceURL,
 		clientId,
 		clientSecret,
-		redirectUri: envFor("REDIRECT_URI") || DEFAULT_REDIRECT_URI,
+		redirectUri: redirectUri || DEFAULT_REDIRECT_URI,
 		refreshToken: envFor("REFRESH_TOKEN"),
 		usePkce: envFor("USE_PKCE") === "true",
 	});
@@ -77,7 +107,21 @@ if (useOAuth) {
 	process.exit(1);
 }
 
-const client = new SnClient({ instance: instanceURL, username, password, tokenProvider });
+const client = new SnClient({
+	instance: instanceURL,
+	username,
+	password,
+	tokenProvider,
+	sessionCookie: envFor("SESSION_COOKIE"),
+	sessionToken: envFor("SESSION_TOKEN"),
+	setupCommand: tokenProvider ? undefined : setupOAuthCommand(instanceURL),
+});
+
+const basicAuthInstructions = tokenProvider ? [] : [
+	"",
+	`This bridge is using Basic Auth. If the user wants to switch to OAuth, or session tools fail because of MFA, ask them to run this in their own terminal, with their username and password set: ${client.setupCommand}`,
+	"Do not run it yourself: it creates an OAuth application on their instance and requires them to confirm and approve access.",
+];
 const server = new McpServer(
 	{ name: "sn-mcp-bridge", version: "1.5.0" },
 	{
@@ -99,6 +143,7 @@ const server = new McpServer(
 			"Every development table above extends sys_metadata, so each write is stamped with an application scope and captured in an update set — both taken from the calling user's current context, not from the record you send. Call get_dev_context before writing to any of them, and switch_dev_context to correct anything it flags. A write made in the wrong context succeeds silently and lands in the wrong scope or an untracked update set.",
 			"",
 			"Use execute_script as a server-side runtime for tasks that go beyond what CRUD operations can accomplish — testing logic, running GlideRecord queries with complex conditions, calling script includes, performing multi-step transactions, or any operation that requires server-side JavaScript execution.",
+			...basicAuthInstructions,
 		].join("\n"),
 	}
 );
@@ -621,11 +666,11 @@ server.registerTool(
 );
 
 // ── Session-based Tools ─────────────────────────────────────────────────────
-// The tools below hit UI endpoints (sys.scripts.do, ui_page_process.do) that require a form-login
-// session, which an OAuth bearer token cannot provide. When only OAuth credentials are configured
-// they are not registered at all, so the model never sees a tool it cannot call.
+// The tools below hit UI endpoints (sys.scripts.do, ui_page_process.do) that need a UI session,
+// built from either the OAuth token or a username and password. Without either they are not
+// registered, so the model never sees a tool it cannot call.
 
-const registerSessionTool = client.hasSessionAuth
+const registerSessionTool = client.canUseSession
 	? server.registerTool.bind(server)
 	: () => {};
 
@@ -641,8 +686,14 @@ registerSessionTool(
 		},
 	},
 	async ({ script, scope }) => {
-		const output = await client.executeScript(script, scope);
-		return ok({ output });
+		const result = await client.executeScript(script, scope);
+		const response = ok({
+			output: formatScriptResult(result),
+			scope: result.scope,
+			executionHistoryId: result.executionHistoryId,
+			truncated: result.truncated,
+		});
+		return result.ok ? response : { ...response, isError: true };
 	}
 );
 
@@ -689,7 +740,7 @@ registerSessionTool(
 		lines.push("gs.print(JSON.stringify({ count: results.length, logs: results }));");
 		const script = lines.join("\n");
 
-		const rawOutput = await client.executeScript(script, "global");
+		const rawOutput = formatScriptResult(await client.executeScript(script, "global"));
 		const jsonStart = rawOutput.indexOf("{");
 		if (jsonStart === -1) throw new Error(`explore_syslog: no JSON in script output: ${rawOutput.slice(0, 300)}`);
 		return ok(JSON.parse(rawOutput.slice(jsonStart)));
@@ -738,7 +789,7 @@ registerSessionTool(
 		lines.push("gs.print(JSON.stringify({ count: results.length, transactions: results }));");
 		const script = lines.join("\n");
 
-		const rawOutput = await client.executeScript(script, "global");
+		const rawOutput = formatScriptResult(await client.executeScript(script, "global"));
 		const jsonStart = rawOutput.indexOf("{");
 		if (jsonStart === -1) throw new Error(`explore_syslog_transaction: no JSON in script output: ${rawOutput.slice(0, 300)}`);
 		return ok(JSON.parse(rawOutput.slice(jsonStart)));
@@ -811,8 +862,8 @@ registerSessionTool(
 			} else {
 				// JVM timezone fallback: get server's local "now" from gs.nowDateTime() and
 				// subtract minutes via pure string arithmetic (no timezone conversion needed).
-				const timeOutput = await client.executeScript("gs.print(gs.nowDateTime());", "global");
-				const serverNow = timeOutput.replace(/\*\*\* Script:\s*/i, "").trim();
+				const timeResult = await client.executeScript("gs.print(gs.nowDateTime());", "global");
+				const serverNow = formatScriptResult(timeResult).trim();
 				const [datePart, timePart] = serverNow.split(" ");
 				const [year, month, day] = datePart.split("-").map(Number);
 				const [hour, min, sec] = timePart.split(":").map(Number);
@@ -848,6 +899,9 @@ if (tokenProvider) {
 		await tokenProvider.prime();
 	} catch (error) {
 		console.error(`sn-mcp-bridge: OAuth authorization failed — ${error.message}`);
+		if (usingStoredOAuth) {
+			console.error(`sn-mcp-bridge: this OAuth app came from setup-oauth. To go back to Basic Auth, remove this instance's entry from ${CONFIG_FILE}.`);
+		}
 		process.exit(1);
 	}
 }
@@ -856,5 +910,5 @@ const transport = new StdioServerTransport();
 await server.connect(transport);
 
 const mode = tokenProvider ? "oauth" : "basic";
-const sessionTools = client.hasSessionAuth ? "session tools enabled" : "session tools disabled (no username/password)";
+const sessionTools = client.canUseSession ? "session tools enabled" : "session tools disabled (no OAuth or username/password)";
 console.error(`sn-mcp-bridge running — ${instanceURL} (${mode}, ${sessionTools})`);

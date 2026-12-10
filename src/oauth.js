@@ -14,7 +14,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 
-const CACHE_DIR = path.join(os.homedir(), ".sn-mcp-bridge");
+export const CACHE_DIR = path.join(os.homedir(), ".sn-mcp-bridge");
 const CACHE_FILE = path.join(CACHE_DIR, "tokens.json");
 
 /** Treat a token as expired this many ms early to absorb clock skew and in-flight latency. */
@@ -74,6 +74,16 @@ export class OAuthProvider {
 		}
 
 		return this._inFlight;
+	}
+
+	/**
+	 * @name invalidate
+	 * @description Discards the current access token so the next call mints a new one.
+	 * @returns {void}
+	 */
+	invalidate() {
+		this.accessToken = null;
+		this.expiresAt = 0;
 	}
 
 	/**
