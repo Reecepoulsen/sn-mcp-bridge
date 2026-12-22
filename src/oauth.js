@@ -25,22 +25,37 @@ const CONSENT_TIMEOUT_MS = 180 * 1000;
 
 export const DEFAULT_REDIRECT_URI = "http://localhost:33380/callback";
 
+/**
+ * The OAuth application ServiceNow ships for its own SDK (package "ServiceNow IDE Runtime Services").
+ * It is a public client with PKCE and no secret, scoped to the user's account so tokens are accepted
+ * on UI pages too. Its redirect is an instance page that shows the authorization code to copy.
+ */
+export const SDK_CLIENT_ID = "543e5655f77746a28228c6009a599dfb";
+export const SDK_REDIRECT_URI = "/sdk-oauth.do";
+
 export class OAuthProvider {
 	/**
 	 * @param {object} options
 	 * @param {string} options.instance - The instance URL (e.g. https://mydev01.service-now.com)
 	 * @param {string} options.clientId - OAuth client id from the SN Application Registry
-	 * @param {string} options.clientSecret - OAuth client secret
+	 * @param {string} [options.clientSecret] - OAuth client secret; a public client (the SDK app) has none
 	 * @param {string} [options.redirectUri] - Loopback redirect URL registered on the OAuth app
 	 * @param {string} [options.refreshToken] - Optional pre-obtained refresh token to seed the cache
 	 * @param {boolean} [options.usePkce] - Send an S256 code challenge with the authorization request
+	 * @param {string} [options.setupCommand] - Command to tell the user to run when authorization has to be redone
+	 * @param {function} [options.openUrl] - Opens a URL in the browser; replaced in tests so none is launched
 	 */
-	constructor({ instance, clientId, clientSecret, redirectUri, refreshToken, usePkce = false }) {
+	constructor({ instance, clientId, clientSecret, redirectUri, refreshToken, usePkce = false, setupCommand, openUrl = openBrowser }) {
 		this.baseUrl = instance.replace(/\/+$/, "");
 		this.clientId = clientId;
 		this.clientSecret = clientSecret;
 		this.redirectUri = redirectUri || DEFAULT_REDIRECT_URI;
 		this.usePkce = usePkce;
+		this.setupCommand = setupCommand;
+		this.openUrl = openUrl;
+		// A relative redirect is an instance page that shows the code to copy, so there is no loopback
+		// listener to catch it. Only `authorizeWithCode`, run by a person at a terminal, can use it.
+		this.pasteCode = this.redirectUri.startsWith("/");
 
 		this.cacheKey = `${new URL(this.baseUrl).host}|${clientId}`;
 
@@ -114,7 +129,43 @@ export class OAuthProvider {
 			}
 		}
 
+		if (this.pasteCode) {
+			throw new Error(`OAuthProvider - the saved authorization has expired or was revoked and cannot be renewed from here. Run this in a terminal: ${this.setupCommand || "setup-oauth"}`);
+		}
 		return this._authorizeInteractive();
+	}
+
+	/**
+	 * @name authorizeWithCode
+	 * @description Authorizes through the instance's code page: opens the browser to the consent page,
+	 * which then shows an authorization code for the person to paste. Always uses PKCE, which is how
+	 * a public client proves itself without a secret.
+	 * @param {function} askCode - Receives the authorization URL; resolves to the pasted code
+	 * @returns {string} The new access token
+	 */
+	async authorizeWithCode(askCode) {
+		const state = crypto.randomBytes(16).toString("hex");
+		const codeVerifier = base64Url(crypto.randomBytes(32));
+		const authUrl = new URL("/oauth_auth.do", this.baseUrl);
+		authUrl.searchParams.set("client_id", this.clientId);
+		authUrl.searchParams.set("scope", "");
+		authUrl.searchParams.set("response_type", "code");
+		authUrl.searchParams.set("redirect_uri", this.redirectUri);
+		authUrl.searchParams.set("state", state);
+		authUrl.searchParams.set("code_challenge", base64Url(crypto.createHash("sha256").update(codeVerifier).digest()));
+		authUrl.searchParams.set("code_challenge_method", "S256");
+
+		this.openUrl(authUrl.href);
+		const code = String(await askCode(authUrl.href)).trim();
+		if (!code) throw new Error("OAuthProvider - no authorization code was entered");
+
+		const tokens = await this._tokenRequest({
+			grant_type: "authorization_code",
+			code,
+			redirect_uri: this.redirectUri,
+			code_verifier: codeVerifier,
+		});
+		return this._storeTokens(tokens);
 	}
 
 	/**
@@ -158,7 +209,7 @@ export class OAuthProvider {
 
 		console.error("sn-mcp-bridge: ServiceNow authorization required. Opening your browser…");
 		console.error(`sn-mcp-bridge: if it does not open, visit this URL manually:\n${authUrl.href}`);
-		openBrowser(authUrl.href);
+		this.openUrl(authUrl.href);
 
 		const code = await codePromise;
 
@@ -257,7 +308,7 @@ export class OAuthProvider {
 	async _tokenRequest(params) {
 		const body = new URLSearchParams({
 			client_id: this.clientId,
-			client_secret: this.clientSecret,
+			...(this.clientSecret ? { client_secret: this.clientSecret } : {}),
 			...params,
 		});
 

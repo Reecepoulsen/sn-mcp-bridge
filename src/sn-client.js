@@ -156,7 +156,7 @@ export class SnClient {
 	 */
 	_oauthSetupAdvice() {
 		if (!this.setupCommand) return "";
-		return ` To set up OAuth, ask the user to run this in their own terminal, with their username and password set: ${this.setupCommand} — do not run it for them. If MFA also blocks that command, register the OAuth app by hand (see the README).`;
+		return ` ServiceNow is retiring Basic Auth for its APIs. To set up OAuth, ask the user to run this in their own terminal (no username or password needed): ${this.setupCommand} — do not run it for them.`;
 	}
 
 	/**
@@ -498,11 +498,14 @@ export class SnClient {
 
 		this._invalidateSession(session);
 
+		// Where a redirect points, and whether a CSRF token was found, show why the session was refused.
+		const location = response.headers.get("location");
+		const detail = ` [${location ? `redirected to ${new URL(location, this.baseUrl).pathname}; ` : ""}CSRF token ${session.csrfToken ? "found" : "NOT found"}; session cookie ${session.cookies.glide_session_store ? "set" : "not set"}]`;
 		const reason = response.status >= 300 && response.status < 400
-			? `was redirected (${response.status}), so the session is not authenticated`
+			? `was redirected (${response.status}), so the session is not authenticated${detail}`
 			: !response.ok
-				? `returned status ${response.status}`
-				: "did not return a script execution response, so the session is probably not authenticated";
+				? `returned status ${response.status}${detail}`
+				: `did not return a script execution response, so the session is probably not authenticated${detail}`;
 		const hint = this.tokenProvider
 			? "Check that the user has the admin role and that the instance allows OAuth tokens on UI endpoints."
 			: `Check that the user has the admin role; if MFA is enabled, configure OAuth.${this._oauthSetupAdvice()}`;
