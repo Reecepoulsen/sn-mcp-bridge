@@ -11,7 +11,6 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import readline from "node:readline";
 import { SnClient, formatScriptResult } from "./sn-client.js";
 import { OAuthProvider, DEFAULT_REDIRECT_URI, SDK_CLIENT_ID, SDK_REDIRECT_URI, CACHE_DIR } from "./oauth.js";
 import { cleanupConfigs } from "./cleanup-config.js";
@@ -53,19 +52,11 @@ export function normalizeInstance(input) {
 
 /**
  * @name askForInstance
- * @description Asks which instance to set up, offering the ones that already have a saved app.
+ * @description Asks which instance to set up.
  * @returns {Promise<string>} The text the person typed
  */
 export function askForInstance() {
-	const known = Object.keys(readConfig());
-	const prompt = readline.createInterface({ input: process.stdin, output: process.stderr });
-	return new Promise((resolve) => {
-		prompt.on("close", () => resolve(""));
-		prompt.question(`Which instance? (e.g. mydev01 or https://mydev01.service-now.com)${known.length ? ` [already set up: ${known.join(", ")}]` : ""}: `, (answer) => {
-			resolve(answer);
-			prompt.close();
-		});
-	});
+	return askValue("Which ServiceNow instance? (e.g. mydev01 or https://mydev01.service-now.com): ");
 }
 
 /**
