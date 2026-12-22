@@ -8,15 +8,43 @@ import { generateDBML } from "./dbml.js";
 import { describeCatalogItem } from "./catalog.js";
 import { OAuthProvider, DEFAULT_REDIRECT_URI } from "./oauth.js";
 import { ok, tableParams } from "./mcp-helpers.js";
-import { setupOAuth, setupOAuthCommand, readStoredOAuth, CONFIG_FILE } from "./setup-oauth.js";
+import { setupOAuth, setupOAuthCommand, readStoredOAuth, normalizeInstance, askForInstance, CONFIG_FILE } from "./setup-oauth.js";
+import { setupClient, parseSetupArgs } from "./setup-client.js";
 import { registerDevContextTools } from "./code_management_and_migration/dev-context.js";
 
 // ── Config ──────────────────────────────────────────────────────────────────
 
-const instanceURL = process.env.SN_INSTANCE;
+// `sn-mcp-bridge setup [claude|codex|vscode|cursor] [instance]` adds the bridge to a client's MCP
+// config. It is a one-off terminal command, so it runs before the server's own config is read.
+if (process.argv[2] === "setup") {
+	try {
+		const done = await setupClient(parseSetupArgs(process.argv.slice(3)));
+		process.exit(done ? 0 : 1);
+	} catch (error) {
+		console.error(`sn-mcp-bridge: ${error.message}`);
+		process.exit(1);
+	}
+}
+
+// `sn-mcp-bridge setup-oauth [instance]` is a one-off terminal command. The instance can be a bare
+// name, a host or a URL; it falls back to SN_INSTANCE, then asks.
+const isSetup = process.argv[2] === "setup-oauth";
+let instanceURL = process.env.SN_INSTANCE;
+
+if (isSetup) {
+	try {
+		const typed = process.argv[3] || instanceURL || (process.stdin.isTTY ? await askForInstance() : "");
+		instanceURL = typed ? normalizeInstance(typed) : undefined;
+	} catch (error) {
+		console.error(`sn-mcp-bridge: ${error.message}`);
+		process.exit(1);
+	}
+}
 
 if (!instanceURL) {
-	console.error("sn-mcp-bridge: Missing required env var: SN_INSTANCE");
+	console.error(isSetup
+		? "sn-mcp-bridge: say which instance to set up, e.g. `sn-mcp-bridge setup-oauth mydev01`"
+		: "sn-mcp-bridge: Missing required env var: SN_INSTANCE");
 	process.exit(1);
 }
 
@@ -42,10 +70,10 @@ const envFor = (name) => process.env[`${prefix}_${name}`] || process.env[`SN_${n
 const username = envFor("USERNAME");
 const password = envFor("PASSWORD");
 
-// `sn-mcp-bridge setup-oauth` is a one-off terminal command, not a server run.
-if (process.argv[2] === "setup-oauth") {
+if (isSetup) {
 	try {
-		const done = await setupOAuth({ instance: instanceURL, username, password, redirectUri: envFor("REDIRECT_URI") });
+		// Needs no username or password. CLIENT_ID and CLIENT_SECRET are only for an app you registered yourself.
+		const done = await setupOAuth({ instance: instanceURL, clientId: envFor("CLIENT_ID"), clientSecret: envFor("CLIENT_SECRET"), redirectUri: envFor("REDIRECT_URI") });
 		process.exit(done ? 0 : 1);
 	} catch (error) {
 		console.error(`sn-mcp-bridge: ${error.message}`);
@@ -77,7 +105,10 @@ if (![clientId, clientSecret, grantType].some(Boolean)) {
 
 // OAuth is opt-in: presence of any OAuth var means the user intends the OAuth path, so a partial
 // set is an error rather than a silent fall-back to basic auth.
-const oauthVars = { CLIENT_ID: clientId, CLIENT_SECRET: clientSecret, GRANT_TYPE: grantType };
+// An app saved by setup-oauth may have no secret (the SDK app is a public client), so it only needs an ID.
+const oauthVars = usingStoredOAuth
+	? { CLIENT_ID: clientId }
+	: { CLIENT_ID: clientId, CLIENT_SECRET: clientSecret, GRANT_TYPE: grantType };
 const useOAuth = Object.values(oauthVars).some(Boolean);
 
 let tokenProvider = null;
@@ -101,9 +132,14 @@ if (useOAuth) {
 		redirectUri: redirectUri || DEFAULT_REDIRECT_URI,
 		refreshToken: envFor("REFRESH_TOKEN"),
 		usePkce: envFor("USE_PKCE") === "true",
+		setupCommand: setupOAuthCommand(instanceURL),
 	});
 } else if (!username || !password) {
-	console.error("sn-mcp-bridge: Missing required env vars: SN_INSTANCE, SN_USERNAME, SN_PASSWORD");
+	console.error([
+		`sn-mcp-bridge: no OAuth app is set up for ${instanceURL}, and no username and password are configured.`,
+		"ServiceNow is retiring Basic Auth for its APIs, so OAuth is the way to connect. Run this in a terminal (no password needed), then restart the MCP server:",
+		`  ${setupOAuthCommand(instanceURL)}`,
+	].join("\n"));
 	process.exit(1);
 }
 
@@ -119,8 +155,8 @@ const client = new SnClient({
 
 const basicAuthInstructions = tokenProvider ? [] : [
 	"",
-	`This bridge is using Basic Auth. If the user wants to switch to OAuth, or session tools fail because of MFA, ask them to run this in their own terminal, with their username and password set: ${client.setupCommand}`,
-	"Do not run it yourself: it creates an OAuth application on their instance and requires them to confirm and approve access.",
+	`This bridge is using Basic Auth, which ServiceNow is retiring for its APIs. If requests start failing with 401s, or session tools fail because of MFA, ask the user to run this in their own terminal (no username or password needed): ${client.setupCommand}`,
+	"Do not run it yourself: it walks them through registering an OAuth application and requires them to approve access.",
 ];
 const server = new McpServer(
 	{ name: "sn-mcp-bridge", version: "1.6.0" },
@@ -900,7 +936,7 @@ if (tokenProvider) {
 	} catch (error) {
 		console.error(`sn-mcp-bridge: OAuth authorization failed — ${error.message}`);
 		if (usingStoredOAuth) {
-			console.error(`sn-mcp-bridge: this OAuth app came from setup-oauth. To go back to Basic Auth, remove this instance's entry from ${CONFIG_FILE}.`);
+			console.error(`sn-mcp-bridge: this OAuth app came from setup-oauth. To authorize again, run: ${setupOAuthCommand(instanceURL)}. To go back to Basic Auth, remove this instance's entry from ${CONFIG_FILE}.`);
 		}
 		process.exit(1);
 	}
