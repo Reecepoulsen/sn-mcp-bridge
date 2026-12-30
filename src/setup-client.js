@@ -3,7 +3,7 @@
  * account) can use it. It asks which client, whether the config is for this project or for the user,
  * which instances, and what to call the connection. It creates the config file when there is none and
  * otherwise adds one entry to it, leaving every other server alone. Where the file already has a
- * bridge entry, its instances can be changed there. Nothing secret is written: the
+ * bridge entry, its instances can be changed there, and separate entries per instance can be merged. Nothing secret is written: the
  * entry holds only SN_INSTANCES, and `setup-oauth` handles authorization.
  */
 
@@ -11,9 +11,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { askValue, askToConfirm, askChoice, askMany, Cancelled } from "./prompts.js";
-import { setupOAuth, normalizeInstance, readStoredOAuth, savedInstances } from "./setup-oauth.js";
+import { setupOAuth, normalizeInstance, readStoredOAuth, savedInstances, shortInstance } from "./setup-oauth.js";
 import { CLIENTS, configPath, indentOf, readIfExists, runClaude, tomlTableHeader, tomlBlock, bridgePackage } from "./client-configs.js";
-import { planFile, applyChange, describeChange, offerMigration } from "./migrate.js";
+import { planFile, applyChange, describeChange, offerMerge } from "./migrate.js";
 import { listInstances } from "./instances.js";
 
 export { CLIENTS, configPath };
@@ -132,7 +132,7 @@ export function mergeTomlConfig(text, { alias, server, replace = false }) {
  * @param {string} options.client - A key of CLIENTS
  * @param {"project"|"user"} options.scope - Project or user config
  * @param {string} options.alias - The connection name
- * @param {string} options.instance - The instance URL
+ * @param {string} options.instance - The SN_INSTANCES value
  * @param {string} options.file - The config path
  * @param {object} options.bridge - The command and args from bridgeCommand
  * @param {boolean} options.replace - Overwrite an entry with the same name
@@ -251,8 +251,6 @@ export async function setupClient({
 	}
 
 	const run = entry && !/[\\/]node_modules[\\/]/.test(entry) ? `node "${path.resolve(entry)}"` : "npx sn-mcp-bridge";
-	await offerMigration({ command: run, cwd, home, platform, confirm, claude, log, isInteractive });
-
 	client = client || await choose("Which client do you want to set up?", Object.entries(CLIENTS).map(([value, spec]) => ({ value, label: spec.label })));
 	if (!CLIENTS[client]) throw new Error(`SnClient - setupClient: unknown client "${client}". Choose one of: ${Object.keys(CLIENTS).join(", ")}`);
 	const spec = CLIENTS[client];
@@ -266,6 +264,8 @@ export async function setupClient({
 	const file = configPath(client, scope, { cwd, home, platform });
 	const host = (url) => new URL(url).host;
 	const unique = (urls) => listInstances({ SN_INSTANCES: urls.join(" ") });
+
+	await offerMerge({ client, scope, file, confirm, claude, log });
 
 	// One entry serves every instance, so an existing one is changed unless a different name was asked for.
 	const found = planFile(client, file, { instances: [] }).change;
@@ -285,7 +285,7 @@ export async function setupClient({
 			log("Every instance is already authorized.");
 			return;
 		}
-		const later = () => pending.forEach((url) => log(`  ${run} setup-oauth ${url}`));
+		const later = () => pending.forEach((url) => log(`  ${run} setup-oauth ${shortInstance(url)}`));
 		if (!(await confirm(`Set up OAuth for ${pending.map(host).join(", ")} now?`, { defaultYes: true }))) {
 			log("Run these when you are ready:");
 			later();
@@ -324,7 +324,7 @@ export async function setupClient({
 		return true;
 	}
 
-	const instance = instances.join(",");
+	const instance = instances.map(shortInstance).join(",");
 	const taken = (name) => addServer({ client, scope, alias: name, instance, file, bridge: bridgeCommand({ entry, platform }), claude, replace: false, dryRun: true }).action === "exists";
 	const suggested = taken("sn-mcp-bridge") ? `sn_${new URL(instances[0]).hostname.split(".")[0].toLowerCase().replace(/-/g, "_")}` : "sn-mcp-bridge";
 	const checkName = (value) => {

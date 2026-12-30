@@ -1,5 +1,6 @@
+import { shortInstance } from "../src/setup-oauth.js";
 /**
- * Offline tests for one entry serving several instances: routing a tool call, and migrating
+ * Offline tests for one entry serving several instances: routing a tool call, and merging
  * per-instance entries. Every file is written under a temp folder.
  *
  *   node --test tests/multi-instance-test.mjs
@@ -15,10 +16,10 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
-// Saved OAuth apps and the "already asked" list live under HOME, resolved at import time.
+// Saved OAuth apps live under HOME, resolved at import time.
 process.env.HOME = fs.mkdtempSync(path.join(os.tmpdir(), "sn-multi-home-"));
 const { listInstances, instanceNames, createInstances } = await import("../src/instances.js");
-const { planMerge, planFile, migrate, offerMigration } = await import("../src/migrate.js");
+const { planMerge, planFile, offerMerge } = await import("../src/migrate.js");
 const { setupClient } = await import("../src/setup-client.js");
 
 const DEV = "https://mydev01.service-now.com";
@@ -121,7 +122,7 @@ test("merge: one entry, unprefixed settings renamed to their instance", () => {
 	assert.deepEqual(plan.server, {
 		command: "npx",
 		args: ["-y", "sn-mcp-bridge@latest"],
-		env: { SN_INSTANCES: `${DEV},${TEST}`, SN_MYDEV01_USERNAME: "u", SN_MYDEV01_PASSWORD: "p", NODE_EXTRA_CA_CERTS: "/c" },
+		env: { SN_INSTANCES: "mydev01,mytest01", SN_MYDEV01_USERNAME: "u", SN_MYDEV01_PASSWORD: "p", NODE_EXTRA_CA_CERTS: "/c" },
 	});
 });
 
@@ -147,37 +148,6 @@ test("merge: what it does not understand is left alone", () => {
 
 const quiet = { log: () => {}, isInteractive: true, platform: "darwin", claude: () => null };
 
-test("migrate: writes each client's config after a yes, and nothing after a no", async () => {
-	const toml = `# mine\nmodel = "x"\n\n[mcp_servers.a]\ncommand = "npx"\nargs = ["-y", "sn-mcp-bridge"]\n\n[mcp_servers.a.env]\nSN_INSTANCE = "${DEV}"\n\n[mcp_servers.b]\ncommand = "npx"\nargs = ["-y", "sn-mcp-bridge"]\n\n[mcp_servers.b.env]\nSN_INSTANCE = "${TEST}"\n\n# keep this\n[other]\nx = 1\n`;
-	const cwd = folder({ ".mcp.json": TWO, ".codex/config.toml": toml });
-
-	assert.equal(await migrate({ ...quiet, cwd, home: folder(), confirm: async () => false }), false);
-	assert.equal(read(cwd, ".codex", "config.toml"), toml);
-
-	assert.equal(await migrate({ ...quiet, cwd, home: folder(), confirm: async () => true }), true);
-	assert.deepEqual(Object.keys(JSON.parse(read(cwd, ".mcp.json")).mcpServers), ["other", "sn-mcp-bridge"]);
-	const written = read(cwd, ".codex", "config.toml");
-	assert.ok(written.startsWith('# mine\nmodel = "x"\n') && written.includes("# keep this\n[other]\nx = 1"));
-	assert.ok(!written.includes("[mcp_servers.a]") && !written.includes("[mcp_servers.b]"));
-	assert.ok(written.includes(`[mcp_servers.sn-mcp-bridge.env]\nSN_INSTANCES = "${DEV},${TEST}"`));
-});
-
-test("migrate: claude user entries are changed through its CLI", async () => {
-	const home = folder({ ".claude.json": TWO });
-	const calls = [];
-	await migrate({ ...quiet, scope: "user", cwd: folder(), home, confirm: async () => true, claude: (args) => (calls.push(args), "") });
-	assert.deepEqual(calls.slice(1).map((args) => [args[1], args[4]]), [["add-json", "sn-mcp-bridge"], ["remove", "sn_mydev01"], ["remove", "sn_mytest01"]]);
-});
-
-test("setup asks about migrating only once per folder", async () => {
-	const cwd = folder({ ".mcp.json": TWO });
-	let asked = 0;
-	const offer = () => offerMigration({ ...quiet, command: "sn", cwd, home: folder(), confirm: async () => (asked++, false) });
-	await offer();
-	await offer();
-	assert.equal(asked, 1);
-});
-
 const setup = (cwd, answers = {}) => setupClient({
 	...quiet, client: "claude", scope: "project", cwd, home: folder(), entry: "/a/node_modules/.bin/sn-mcp-bridge",
 	known: () => answers.known ?? [],
@@ -189,24 +159,54 @@ const setup = (cwd, answers = {}) => setupClient({
 });
 const servers = (cwd) => JSON.parse(read(cwd, ".mcp.json")).mcpServers;
 
+test("setup: merges per-instance entries after a yes, and writes nothing after a no", async () => {
+	const toml = `# mine\nmodel = "x"\n\n[mcp_servers.a]\ncommand = "npx"\nargs = ["-y", "sn-mcp-bridge"]\n\n[mcp_servers.a.env]\nSN_INSTANCE = "${DEV}"\n\n[mcp_servers.b]\ncommand = "npx"\nargs = ["-y", "sn-mcp-bridge"]\n\n[mcp_servers.b.env]\nSN_INSTANCE = "${TEST}"\n\n# keep this\n[other]\nx = 1\n`;
+	const cwd = folder({ ".codex/config.toml": toml });
+	const file = path.join(cwd, ".codex", "config.toml");
+	const offer = (answer) => offerMerge({ ...quiet, client: "codex", scope: "project", file, confirm: async () => answer });
+
+	await offer(false);
+	assert.equal(read(file), toml);
+
+	await offer(true);
+	const written = read(file);
+	assert.ok(written.startsWith('# mine\nmodel = "x"\n') && written.includes("# keep this\n[other]\nx = 1"));
+	assert.ok(!written.includes("[mcp_servers.a]") && !written.includes("[mcp_servers.b]"));
+	assert.ok(written.includes(`[mcp_servers.sn-mcp-bridge.env]\nSN_INSTANCES = "mydev01,mytest01"`));
+});
+
+test("setup: the merged entry is then the one being changed", async () => {
+	const cwd = folder({ ".mcp.json": TWO });
+	await setup(cwd, { instances: ["other01"] });
+	assert.deepEqual(Object.keys(servers(cwd)), ["other", "sn-mcp-bridge"]);
+	assert.equal(servers(cwd)["sn-mcp-bridge"].env.SN_INSTANCES, "mydev01,mytest01,other01");
+});
+
+test("setup: claude user entries are merged through its CLI", async () => {
+	const file = path.join(folder({ ".claude.json": TWO }), ".claude.json");
+	const calls = [];
+	await offerMerge({ ...quiet, client: "claude", scope: "user", file, confirm: async () => true, claude: (args) => (calls.push(args), "") });
+	assert.deepEqual(calls.slice(1).map((args) => [args[1], args[4]]), [["add-json", "sn-mcp-bridge"], ["remove", "sn_mydev01"], ["remove", "sn_mytest01"]]);
+});
+
 test("setup: several instances go into one new entry, each authorized in turn", async () => {
 	const cwd = folder();
 	const authorized = [];
 	await setup(cwd, { typed: "mydev01, mytest01 other01", runOAuth: async (url) => { authorized.push(url); if (url === TEST) throw new Error("no"); } });
-	assert.equal(servers(cwd)["sn-mcp-bridge"].env.SN_INSTANCES, `${DEV},${TEST},https://other01.service-now.com`);
+	assert.equal(servers(cwd)["sn-mcp-bridge"].env.SN_INSTANCES, "mydev01,mytest01,other01");
 	assert.equal(authorized.length, 3);
 });
 
 test("setup: ticking changes an existing entry, and an unticked instance takes its settings with it", async () => {
 	const cwd = folder({ ".mcp.json": { mcpServers: { sn_mydev01: entry(DEV, { SN_PASSWORD: "p" }) } } });
 	await setup(cwd, { known: [TEST], ticked: [TEST], typed: "" });
-	assert.deepEqual(servers(cwd).sn_mydev01.env, { SN_INSTANCES: TEST });
+	assert.deepEqual(servers(cwd).sn_mydev01.env, { SN_INSTANCES: "mytest01" });
 });
 
 test("setup: instances named on the command line are added to the entry", async () => {
 	const cwd = folder({ ".mcp.json": { mcpServers: { sn_mydev01: entry(DEV) } } });
 	await setup(cwd, { instances: ["mytest01"] });
-	assert.deepEqual(servers(cwd).sn_mydev01.env, { SN_INSTANCES: `${DEV},${TEST}` });
+	assert.deepEqual(servers(cwd).sn_mydev01.env, { SN_INSTANCES: "mydev01,mytest01" });
 });
 
 test("setup: entries whose merge was declined stay as they are", async () => {
@@ -219,4 +219,9 @@ test("planning a file that does not exist or is not JSON changes nothing", () =>
 	const cwd = folder({ ".mcp.json": "{ // sn-mcp-bridge" });
 	assert.match(planFile("claude", path.join(cwd, ".mcp.json")).notes[0], /not plain JSON/);
 	assert.deepEqual(planFile("cursor", path.join(cwd, "none.json")), { change: null, notes: [] });
+});
+
+test("written entries use the short name only where it means the same instance", () => {
+	assert.equal(shortInstance(DEV), "mydev01");
+	for (const url of ["https://mydev01.example.com", "http://localhost:8080", "https://a.b.service-now.com"]) assert.equal(shortInstance(url), url);
 });

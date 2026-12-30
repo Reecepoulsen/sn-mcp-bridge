@@ -19,7 +19,7 @@ const {
 
 const INSTANCE = "https://mydev01.service-now.com";
 const SERVER = { command: "npx", args: ["-y", "sn-mcp-bridge"], env: { SN_INSTANCE: INSTANCE } };
-const NEW_ENV = { SN_INSTANCES: INSTANCE };
+const NEW_ENV = { SN_INSTANCES: "mydev01" };
 
 // ── Names ───────────────────────────────────────────────────────────────────
 
@@ -196,7 +196,7 @@ test("vscode entries are stdio and live under servers", async () => {
 
 test("codex writes toml, project or user", async () => {
 	const project = await run({ client: "codex", scope: "project" });
-	assert.match(read(project.cwd, ".codex", "config.toml"), /\[mcp_servers\.sn-mcp-bridge\.env\]\nSN_INSTANCES = "https:\/\/mydev01/);
+	assert.match(read(project.cwd, ".codex", "config.toml"), /\[mcp_servers\.sn-mcp-bridge\.env\]\nSN_INSTANCES = "mydev01"/);
 	const user = await run({ client: "codex", scope: "user" });
 	assert.ok(fs.existsSync(path.join(user.home, ".codex", "config.toml")));
 	assert.equal(fs.existsSync(path.join(user.cwd, ".codex")), false);
@@ -204,7 +204,7 @@ test("codex writes toml, project or user", async () => {
 
 test("user scope for claude goes through the claude CLI and leaves ~/.claude.json alone", async () => {
 	const { home, claudeCalls, text } = await run({ client: "claude", scope: "user", answers: { alias: "mydev" } });
-	assert.deepEqual(claudeCalls, [["mcp", "add", "--scope", "user", "mydev", "-e", `SN_INSTANCES=${INSTANCE}`, "--", "npx", "-y", "sn-mcp-bridge@latest"]]);
+	assert.deepEqual(claudeCalls, [["mcp", "add", "--scope", "user", "mydev", "-e", "SN_INSTANCES=mydev01", "--", "npx", "-y", "sn-mcp-bridge@latest"]]);
 	assert.equal(fs.existsSync(path.join(home, ".claude.json")), false);
 	assert.match(text, /claude CLI/);
 });
@@ -277,7 +277,7 @@ test("it offers OAuth afterwards, and says how to run it later when declined", a
 
 	const no = await run({ client: "cursor", scope: "project" });
 	assert.deepEqual(no.oauth, []);
-	assert.match(no.text, /setup-oauth https:\/\/mydev01/);
+	assert.match(no.text, /setup-oauth mydev01/);
 });
 
 test("every client has a project path and a user path", () => {

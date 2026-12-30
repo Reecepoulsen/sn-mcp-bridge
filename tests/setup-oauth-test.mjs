@@ -114,8 +114,8 @@ test("without a terminal: refuses before contacting the instance", async (t) => 
 
 test("the suggested command matches how the bridge was installed and needs no credentials", () => {
 	const url = "https://x.service-now.com";
-	assert.equal(setupOAuthCommand(url, "/a/node_modules/.bin/sn-mcp-bridge"), `npx sn-mcp-bridge setup-oauth ${url}`);
-	assert.equal(setupOAuthCommand(url, "/repo/src/index.js"), `node "/repo/src/index.js" setup-oauth ${url}`);
+	assert.equal(setupOAuthCommand(url, "/a/node_modules/.bin/sn-mcp-bridge"), `npx sn-mcp-bridge setup-oauth x`);
+	assert.equal(setupOAuthCommand(url, "/repo/src/index.js"), `node "/repo/src/index.js" setup-oauth x`);
 });
 
 test("the instance can be a bare name, a host, or a URL", () => {
