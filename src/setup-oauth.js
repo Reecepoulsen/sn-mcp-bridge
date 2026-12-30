@@ -94,6 +94,15 @@ export function readStoredOAuth(instance) {
 }
 
 /**
+ * @name savedInstances
+ * @description The instances setup-oauth has already authorized.
+ * @returns {string[]} Instance URLs
+ */
+export function savedInstances() {
+	return Object.keys(readConfig()).map((host) => `https://${host}`);
+}
+
+/**
  * @name writeStoredOAuth
  * @description Saves an OAuth app for an instance with owner-only permissions.
  * @param {string} instance - The instance URL

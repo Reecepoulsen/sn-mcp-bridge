@@ -9,6 +9,7 @@ import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { banner } from "../src/banner.js";
 import { answerCli, VERSION } from "../src/help.js";
 import { browserCommand } from "../src/oauth.js";
 
@@ -35,6 +36,12 @@ test("no arguments starts the server, except for a person with nothing configure
 	assert.equal(answerCli([], { hasInstance: false, isInteractive: false }), null);
 	assert.equal(answerCli([], { hasInstance: false, isInteractive: true }).code, 0);
 	assert.equal(answerCli(["setup", "claude"], { hasInstance: false, isInteractive: true }), null);
+});
+
+test("the header is for people: piped help is text alone", () => {
+	assert.doesNotMatch(run("--help").stdout, /ServiceNow\n  sn-mcp-bridge ·|╂/);
+	assert.match(banner("1.0.0", { columns: 100 }), /╂/);
+	assert.doesNotMatch(banner("1.0.0", { columns: 40 }), /╂/);
 });
 
 test("windows opens the whole URL, without a shell", () => {

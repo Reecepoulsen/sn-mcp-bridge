@@ -63,6 +63,21 @@ export async function askChoice(question, options) {
 }
 
 /**
+ * @name askMany
+ * @description Shows a list where any number can be ticked. Cancelling throws.
+ * @param {string} question - The heading to show
+ * @param {Array<{ value: string, label: string, hint?: string }>} options - The choices
+ * @param {string[]} [ticked] - Values ticked to begin with
+ * @returns {Promise<string[]>} The ticked values, possibly none
+ */
+export async function askMany(question, options, ticked = []) {
+	const { multiselect, isCancel } = await clack();
+	const answer = await multiselect({ message: question, options, initialValues: ticked, required: false, output });
+	if (isCancel(answer)) throw new Cancelled();
+	return answer;
+}
+
+/**
  * @name showBusy
  * @description Shows a spinner while work is under way. Nothing is drawn when stderr is not a terminal.
  * @param {string} label - What is being done

@@ -1,5 +1,13 @@
 # sn-mcp-bridge
 
+```text
+            ╻                                         ╻
+         ╭──╂──╮                                   ╭──╂──╮
+     ╭───╯│ ┃ │╰───╮                           ╭───╯│ ┃ │╰───╮
+ ╭───╯│ │ │ ┃ │ │ │╰───────────────────────────╯│ │ │ ┃ │ │ │╰───╮
+AI ●━━┷━┷━┷━┻━┷━┷━┷━ s n · m c p · b r i d g e ━┷━┷━┷━┻━┷━┷━┷━━● ServiceNow
+```
+
 An MCP server that gives AI coding assistants access to a ServiceNow instance through the Table API.
 
 ServiceNow stores everything as records. Script includes, business rules, client scripts, UI actions and ACLs all live in system tables, so there is no separate code layer to reach. The Table API is the development API, which means the CRUD tools are how you build things, not just how you query data:
@@ -29,15 +37,15 @@ It asks four things (arrow keys to choose, Ctrl+C to stop):
 
 1. Which client: Claude Code, OpenAI Codex, VS Code (GitHub Copilot) or Cursor
 2. Whether the config is scoped to the project or to the user
-3. Which instance, as a name (`mydev01`), a host or a full URL
-4. What to call the connection. The default is `sn_<instance>`.
+3. Which instances, as names (`mydev01`), hosts or full URLs. Ones you've already authorized appear in a list to tick.
+4. What to call the connection. The default is `sn-mcp-bridge`.
 
-Before writing anything, it shows you the file and asks for a yes. If the config file doesn't exist, it creates one. If it does, it adds a single entry and leaves everything else alone, including other servers, settings and the comments in Codex's TOML. If it can't edit a file safely (VS Code's `mcp.json` with comments in it, for example), it leaves the file alone and prints the entry for you to add. The entry only contains `SN_INSTANCE`, so nothing secret is written. Last, it offers to run [`setup-oauth`](#set-up-oauth-with-one-command) so you can approve access.
+Before writing anything, it shows you the file and asks for a yes. If the config file doesn't exist, it creates one. If it does, it adds a single entry and leaves everything else alone, including other servers, settings and the comments in Codex's TOML. If it can't edit a file safely (VS Code's `mcp.json` with comments in it, for example), it leaves the file alone and prints the entry for you to add. The entry only contains `SN_INSTANCES`, so nothing secret is written. Last, it offers to run [`setup-oauth`](#set-up-oauth-with-one-command) for each instance that isn't authorized yet.
 
 `npx sn-mcp-bridge --help` lists the commands, `setup --help` or `setup-oauth --help` describes one, and `--version` shows which version you have. If you already know the answers, you can pass them in:
 
 ```bash
-npx sn-mcp-bridge setup claude mydev01 --scope project --alias sn_mydev01
+npx sn-mcp-bridge setup claude mydev01 mytest01 --scope project
 ```
 
 | Client | Project scope | User scope |
@@ -47,7 +55,7 @@ npx sn-mcp-bridge setup claude mydev01 --scope project --alias sn_mydev01
 | VS Code (GitHub Copilot) | `.vscode/mcp.json` | your VS Code user `mcp.json` |
 | Cursor | `.cursor/mcp.json` | `~/.cursor/mcp.json` |
 
-Afterward, restart or reload your client. Claude Code asks you to approve a project's MCP servers the first time it sees them, and Codex only reads `.codex/config.toml` in projects you've marked as trusted. To connect more than one instance, run `setup` once per instance with a different name.
+Afterward, restart or reload your client. Claude Code asks you to approve a project's MCP servers the first time it sees them, and Codex only reads `.codex/config.toml` in projects you've marked as trusted. To add or remove instances, run `setup` again: it changes the entry that's already there.
 
 ### Setting it up by hand
 
@@ -57,7 +65,7 @@ Afterward, restart or reload your client. Claude Code asks you to approve a proj
 npx sn-mcp-bridge setup-oauth mydev01
 ```
 
-Restart or reconnect the MCP server afterward. The config only needs `SN_INSTANCE`, and the saved app is picked up automatically.
+Restart or reconnect the MCP server afterward. The config only needs `SN_INSTANCES`, and the saved app is picked up automatically.
 
 ### Claude Code
 
@@ -66,11 +74,11 @@ Add this to `.mcp.json` in your project root. To make it available in every proj
 ```json
 {
 	"mcpServers": {
-		"sn_mydev01": {
+		"sn-mcp-bridge": {
 			"command": "npx",
-			"args": ["-y", "sn-mcp-bridge"],
+			"args": ["-y", "sn-mcp-bridge@latest"],
 			"env": {
-				"SN_INSTANCE": "https://mydev01.service-now.com"
+				"SN_INSTANCES": "https://mydev01.service-now.com"
 			}
 		}
 	}
@@ -82,12 +90,12 @@ Add this to `.mcp.json` in your project root. To make it available in every proj
 Add this to `.codex/config.toml` in your project (the project has to be trusted), or to `~/.codex/config.toml` to use it in every project:
 
 ```toml
-[mcp_servers.sn_mydev01]
+[mcp_servers.sn-mcp-bridge]
 command = "npx"
-args = ["-y", "sn-mcp-bridge"]
+args = ["-y", "sn-mcp-bridge@latest"]
 
-[mcp_servers.sn_mydev01.env]
-SN_INSTANCE = "https://mydev01.service-now.com"
+[mcp_servers.sn-mcp-bridge.env]
+SN_INSTANCES = "https://mydev01.service-now.com"
 ```
 
 ### VS Code (GitHub Copilot)
@@ -97,12 +105,12 @@ Add this to `.vscode/mcp.json` in your project:
 ```json
 {
 	"servers": {
-		"sn_mydev01": {
+		"sn-mcp-bridge": {
 			"type": "stdio",
 			"command": "npx",
-			"args": ["-y", "sn-mcp-bridge"],
+			"args": ["-y", "sn-mcp-bridge@latest"],
 			"env": {
-				"SN_INSTANCE": "https://mydev01.service-now.com"
+				"SN_INSTANCES": "https://mydev01.service-now.com"
 			}
 		}
 	}
@@ -116,11 +124,11 @@ Add this to `.cursor/mcp.json` in your project:
 ```json
 {
 	"mcpServers": {
-		"sn_mydev01": {
+		"sn-mcp-bridge": {
 			"command": "npx",
-			"args": ["-y", "sn-mcp-bridge"],
+			"args": ["-y", "sn-mcp-bridge@latest"],
 			"env": {
-				"SN_INSTANCE": "https://mydev01.service-now.com"
+				"SN_INSTANCES": "https://mydev01.service-now.com"
 			}
 		}
 	}
@@ -134,11 +142,11 @@ If you registered your own app and don't want to use `setup-oauth`, put the OAut
 ```json
 {
 	"mcpServers": {
-		"sn_mydev01": {
+		"sn-mcp-bridge": {
 			"command": "npx",
-			"args": ["-y", "sn-mcp-bridge"],
+			"args": ["-y", "sn-mcp-bridge@latest"],
 			"env": {
-				"SN_INSTANCE": "https://mydev01.service-now.com",
+				"SN_INSTANCES": "https://mydev01.service-now.com",
 				"SN_MYDEV01_CLIENT_ID": "your_client_id",
 				"SN_MYDEV01_CLIENT_SECRET": "your_client_secret",
 				"SN_MYDEV01_GRANT_TYPE": "authorization_code"
@@ -150,9 +158,34 @@ If you registered your own app and don't want to use `setup-oauth`, put the OAut
 
 ### Multiple Instances
 
-Run `setup` once for each instance and give each a different connection name. You can also add the entries by hand, with a different server name and `SN_INSTANCE` for each. `setup-oauth` saves a separate authorization per instance, so they don't collide.
+One entry serves any number of instances. List them in `SN_INSTANCES`, separated by commas:
+
+```json
+"env": { "SN_INSTANCES": "mydev01,mytest01" }
+```
+
+Run `setup-oauth` once for each. Every tool then takes an `instance` argument, named by subdomain (`mydev01`), and it's required, so a write can't quietly go to a default. Answers say which instance they came from. Each project sees only the instances its own entry lists.
+
+`SN_INSTANCE` with a single instance still works. With more than one, settings need the instance's own name (`SN_MYDEV01_PASSWORD`): an unprefixed `SN_PASSWORD` is ignored, so it's never sent to the wrong instance. With several instances, each signs in on first use and not at startup.
+
+#### Migrating from one entry per instance
+
+The first time you run `setup` in a folder that has separate entries, it offers to merge them. It asks once per folder. To do it later, or for your user-level configs:
+
+```bash
+npx sn-mcp-bridge migrate
+npx sn-mcp-bridge migrate --scope user
+```
+
+It shows the change and asks before writing, and keeps no backup. Entries it doesn't fully understand, such as disabled ones, unfamiliar wrappers or JSON with comments, are left alone and named. Tool permissions you granted under the old server names don't carry over, and allowing a tool on the new entry allows it on every instance in it.
 
 ## Tools
+
+### Instances
+
+| Tool             | Description                                                                                                  |
+| ---------------- | ------------------------------------------------------------------------------------------------------------ |
+| `list_instances` | List the connected instances and how each signs in. With `check`, test each connection and show which user it acts as |
 
 ### CRUD
 
@@ -219,7 +252,7 @@ Call `get_dev_context` before writing to any table that extends `sys_metadata`. 
 
 Use OAuth. ServiceNow is deprecating Basic Auth for its APIs, so new setups should use [OAuth](#oauth-20-authorization-code) and existing Basic Auth setups should move over. The bridge uses OAuth when [`setup-oauth`](#set-up-oauth-with-one-command) has saved an app for the instance, or when `CLIENT_ID`, `CLIENT_SECRET` and `GRANT_TYPE` are set. If neither is true, it falls back to [Basic Auth](#basic-auth-legacy).
 
-Variable names use `<INSTANCE_NAME>`, which is the subdomain from `SN_INSTANCE`, uppercased, with hyphens turned into underscores. For `https://mydev01.service-now.com` that gives `SN_MYDEV01_CLIENT_ID`. If the prefixed variable isn't set, the bridge tries the unprefixed one (`SN_CLIENT_ID`, and so on).
+Variable names use `<INSTANCE_NAME>`, which is the subdomain of the instance, uppercased, with hyphens turned into underscores. For `https://mydev01.service-now.com` that gives `SN_MYDEV01_CLIENT_ID`. With only one instance, the bridge also tries the unprefixed one (`SN_CLIENT_ID`, and so on) when the prefixed variable isn't set.
 
 ### OAuth 2.0 (Authorization Code)
 
@@ -227,7 +260,7 @@ With OAuth, your ServiceNow password never goes in the config. You approve acces
 
 #### Set up OAuth with one command
 
-`setup-oauth` takes the instance as a name (`mydev01`), a host or a full URL. Without one, it uses `SN_INSTANCE`, and if that isn't set either, it asks. It never asks for a username or password, and it creates nothing on the instance:
+`setup-oauth` takes the instance as a name (`mydev01`), a host or a full URL. Without one, it uses the configured instance if there's exactly one, and otherwise asks. It never asks for a username or password, and it creates nothing on the instance:
 
 ```bash
 npx sn-mcp-bridge setup-oauth mydev01
@@ -258,7 +291,7 @@ If the instance doesn't have the SDK application (a failed setup that mentions `
 
 | Variable                          | Required | Description                                                                              |
 | --------------------------------- | -------- | ---------------------------------------------------------------------------------------- |
-| `SN_INSTANCE`                     | yes      | Your instance URL                                                                        |
+| `SN_INSTANCES`                    | yes      | Your instance names or URLs, separated by commas                                         |
 | `SN_<INSTANCE_NAME>_CLIENT_ID`     | yes      | Client ID from the Application Registry                                                  |
 | `SN_<INSTANCE_NAME>_CLIENT_SECRET` | yes      | Client Secret from the Application Registry                                              |
 | `SN_<INSTANCE_NAME>_GRANT_TYPE`    | yes      | `authorization_code` (the only supported grant type today)                               |
@@ -291,7 +324,7 @@ ServiceNow is retiring Basic Auth for its APIs. Once your instance turns it off,
 
 | Variable                      | Required | Description                                                |
 | ----------------------------- | -------- | ---------------------------------------------------------- |
-| `SN_INSTANCE`                 | yes      | Your instance URL (e.g. `https://mydev01.service-now.com`) |
+| `SN_INSTANCES`                | yes      | Instance names or URLs, separated by commas                |
 | `SN_<INSTANCE_NAME>_USERNAME` | yes      | Username for basic auth                                    |
 | `SN_<INSTANCE_NAME>_PASSWORD` | yes      | Password for basic auth                                    |
 
@@ -310,39 +343,32 @@ npx secretless-ai secret set SN_MYDEV01_USERNAME=your_username
 npx secretless-ai secret set SN_MYDEV01_PASSWORD
 ```
 
-Then change your MCP config to start the bridge through `secretless-ai run`. The `--only` flag lists which secrets to inject. `SN_INSTANCE` isn't a secret, so it stays in `env`:
+Then change your MCP config to start the bridge through `secretless-ai run`. The `--only` flag lists which secrets to inject. `SN_INSTANCES` isn't a secret, so it stays in `env`:
 
 ```json
 {
 	"mcpServers": {
-		"sn_mydev01": {
+		"sn-mcp-bridge": {
 			"command": "npx",
-			"args": ["-y", "secretless-ai", "run", "--only", "SN_MYDEV01_USERNAME,SN_MYDEV01_PASSWORD", "--", "npx", "-y", "sn-mcp-bridge"],
+			"args": ["-y", "secretless-ai", "run", "--only", "SN_MYDEV01_USERNAME,SN_MYDEV01_PASSWORD", "--", "npx", "-y", "sn-mcp-bridge@latest"],
 			"env": {
-				"SN_INSTANCE": "https://mydev01.service-now.com"
+				"SN_INSTANCES": "https://mydev01.service-now.com"
 			}
 		}
 	}
 }
 ```
 
-For more than one instance, store each instance's credentials under its own prefixed names and add a server entry with a matching `--only` list:
+For more than one instance, store each instance's credentials under its own prefixed names, list them all in `--only` and list the instances in `SN_INSTANCES`:
 
 ```json
 {
 	"mcpServers": {
-		"sn_mydev01": {
+		"sn-mcp-bridge": {
 			"command": "npx",
-			"args": ["-y", "secretless-ai", "run", "--only", "SN_MYDEV01_USERNAME,SN_MYDEV01_PASSWORD", "--", "npx", "-y", "sn-mcp-bridge"],
+			"args": ["-y", "secretless-ai", "run", "--only", "SN_MYDEV01_USERNAME,SN_MYDEV01_PASSWORD,SN_MYPROD01_USERNAME,SN_MYPROD01_PASSWORD", "--", "npx", "-y", "sn-mcp-bridge@latest"],
 			"env": {
-				"SN_INSTANCE": "https://mydev01.service-now.com"
-			}
-		},
-		"sn_myprod01": {
-			"command": "npx",
-			"args": ["-y", "secretless-ai", "run", "--only", "SN_MYPROD01_USERNAME,SN_MYPROD01_PASSWORD", "--", "npx", "-y", "sn-mcp-bridge"],
-			"env": {
-				"SN_INSTANCE": "https://myprod01.service-now.com"
+				"SN_INSTANCES": "https://mydev01.service-now.com,https://myprod01.service-now.com"
 			}
 		}
 	}
