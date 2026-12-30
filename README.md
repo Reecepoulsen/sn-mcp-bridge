@@ -1,5 +1,13 @@
 # sn-mcp-bridge
 
+```text
+            ╻                                         ╻
+         ╭──╂──╮                                   ╭──╂──╮
+     ╭───╯│ ┃ │╰───╮                           ╭───╯│ ┃ │╰───╮
+ ╭───╯│ │ │ ┃ │ │ │╰───────────────────────────╯│ │ │ ┃ │ │ │╰───╮
+AI ●━━┷━┷━┷━┻━┷━┷━┷━ s n · m c p · b r i d g e ━┷━┷━┷━┻━┷━┷━┷━━● ServiceNow
+```
+
 An MCP server that gives AI coding assistants access to a ServiceNow instance through the Table API.
 
 ServiceNow stores everything as records. Script includes, business rules, client scripts, UI actions and ACLs all live in system tables, so there is no separate code layer to reach. The Table API is the development API, which means the CRUD tools are how you build things, not just how you query data:
