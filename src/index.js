@@ -3,21 +3,25 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { SnClient, formatScriptResult } from "./sn-client.js";
+import { formatScriptResult } from "./sn-client.js";
 import { generateDBML } from "./dbml.js";
 import { describeCatalogItem } from "./catalog.js";
-import { OAuthProvider, DEFAULT_REDIRECT_URI } from "./oauth.js";
 import { ok, tableParams } from "./mcp-helpers.js";
-import { setupOAuth, setupOAuthCommand, readStoredOAuth, normalizeInstance, askForInstance, CONFIG_FILE } from "./setup-oauth.js";
+import { setupOAuth, setupOAuthCommand, normalizeInstance, askForInstance, CONFIG_FILE } from "./setup-oauth.js";
+import { listInstances, createInstances, routeByInstance, registerListInstances, readSetting } from "./instances.js";
+import { migrate, parseMigrateArgs } from "./migrate.js";
 import { setupClient, parseSetupArgs } from "./setup-client.js";
 import { registerDevContextTools } from "./code_management_and_migration/dev-context.js";
 import { answerCli, VERSION } from "./help.js";
+import { banner } from "./banner.js";
 import { Cancelled } from "./prompts.js";
 
 // ── Config ──────────────────────────────────────────────────────────────────
 
-const answer = answerCli(process.argv.slice(2), { hasInstance: Boolean(process.env.SN_INSTANCE), isInteractive: Boolean(process.stdin.isTTY) });
+const answer = answerCli(process.argv.slice(2), { hasInstance: Boolean(process.env.SN_INSTANCES || process.env.SN_INSTANCE), isInteractive: Boolean(process.stdin.isTTY) });
 if (answer) {
+	// For a person only: a program reading the output gets the text alone.
+	if (answer.banner && process.stdout.isTTY) console.log(banner(VERSION, process.stdout));
 	(answer.code ? console.error : console.log)(answer.text);
 	process.exit(answer.code);
 }
@@ -32,6 +36,11 @@ function fail(error) {
 	process.exit(1);
 }
 
+// The terminal commands open with the header. The server never does.
+if (["setup", "setup-oauth", "migrate"].includes(process.argv[2]) && process.stdin.isTTY && process.stderr.isTTY) {
+	console.error(banner(VERSION, process.stderr));
+}
+
 // `sn-mcp-bridge setup [claude|codex|vscode|cursor] [instance]` adds the bridge to a client's MCP
 // config. It is a one-off terminal command, so it runs before the server's own config is read.
 if (process.argv[2] === "setup") {
@@ -43,140 +52,64 @@ if (process.argv[2] === "setup") {
 	}
 }
 
-// `sn-mcp-bridge setup-oauth [instance]` is a one-off terminal command. The instance can be a bare
-// name, a host or a URL; it falls back to SN_INSTANCE, then asks.
-const isSetup = process.argv[2] === "setup-oauth";
-let instanceURL = process.env.SN_INSTANCE;
-
-if (isSetup) {
+// `sn-mcp-bridge migrate` merges per-instance MCP entries into one. Also a one-off terminal command.
+if (process.argv[2] === "migrate") {
 	try {
-		const typed = process.argv[3] || instanceURL || (process.stdin.isTTY ? await askForInstance() : "");
-		instanceURL = typed ? normalizeInstance(typed) : undefined;
-	} catch (error) {
-		fail(error);
-	}
-}
-
-if (!instanceURL) {
-	console.error(isSetup
-		? "sn-mcp-bridge: say which instance to set up, e.g. `sn-mcp-bridge setup-oauth mydev01`"
-		: "sn-mcp-bridge: Missing required env var: SN_INSTANCE");
-	process.exit(1);
-}
-
-let instanceName;
-try {
-	instanceName = new URL(instanceURL).hostname.split('.')[0].toUpperCase().replace(/-/g, '_');
-} catch {
-	console.error(`sn-mcp-bridge: SN_INSTANCE is not a valid URL: ${instanceURL}`);
-	process.exit(1);
-}
-
-const prefix = `SN_${instanceName}`;
-
-/**
- * @name envFor
- * @description Reads an instance-prefixed env var, falling back to the unprefixed form.
- * e.g. for https://mydev01.service-now.com, "USERNAME" resolves SN_MYDEV01_USERNAME then SN_USERNAME.
- * @param {string} name - The unprefixed variable suffix (e.g. "USERNAME")
- * @returns {string|undefined} The resolved value
- */
-const envFor = (name) => process.env[`${prefix}_${name}`] || process.env[`SN_${name}`];
-
-const username = envFor("USERNAME");
-const password = envFor("PASSWORD");
-
-if (isSetup) {
-	try {
-		// Needs no username or password. CLIENT_ID and CLIENT_SECRET are only for an app you registered yourself.
-		const done = await setupOAuth({ instance: instanceURL, clientId: envFor("CLIENT_ID"), clientSecret: envFor("CLIENT_SECRET"), redirectUri: envFor("REDIRECT_URI") });
+		const done = await migrate(parseMigrateArgs(process.argv.slice(3)));
 		process.exit(done ? 0 : 1);
 	} catch (error) {
 		fail(error);
 	}
 }
 
-let clientId = envFor("CLIENT_ID");
-let clientSecret = envFor("CLIENT_SECRET");
-let grantType = envFor("GRANT_TYPE");
-let redirectUri = envFor("REDIRECT_URI");
+// `sn-mcp-bridge setup-oauth [instance]` is a one-off terminal command. The instance can be a bare
+// name, a host or a URL. Without one it uses the configured instance if there is just one, then asks.
+const isSetup = process.argv[2] === "setup-oauth";
 
-// With no OAuth variables, use the app saved by setup-oauth, even if a password is still configured.
-let usingStoredOAuth = false;
-
-if (![clientId, clientSecret, grantType].some(Boolean)) {
-	try {
-		const stored = readStoredOAuth(instanceURL);
-		if (stored) {
-			({ clientId, clientSecret, redirectUri } = stored);
-			grantType = "authorization_code";
-			usingStoredOAuth = true;
-		}
-	} catch (error) {
-		console.error(`sn-mcp-bridge: ${error.message}`);
-		process.exit(1);
+let urls = [];
+try {
+	urls = listInstances(process.env);
+	if (isSetup) {
+		const typed = process.argv[3] || (urls.length === 1 ? urls[0] : process.stdin.isTTY ? await askForInstance() : "");
+		const url = typed ? normalizeInstance(typed) : undefined;
+		if (!url) throw new Error("say which instance to set up, e.g. `sn-mcp-bridge setup-oauth mydev01`");
+		// Needs no username or password. CLIENT_ID and CLIENT_SECRET are only for an app you registered yourself.
+		const setting = (name) => readSetting(process.env, url, name, urls.length <= 1);
+		const done = await setupOAuth({ instance: url, clientId: setting("CLIENT_ID"), clientSecret: setting("CLIENT_SECRET"), redirectUri: setting("REDIRECT_URI") });
+		process.exit(done ? 0 : 1);
 	}
+	if (!urls.length) throw new Error("Missing required env var: SN_INSTANCES (or SN_INSTANCE)");
+} catch (error) {
+	fail(error);
 }
 
-// OAuth is opt-in: presence of any OAuth var means the user intends the OAuth path, so a partial
-// set is an error rather than a silent fall-back to basic auth.
-// An app saved by setup-oauth may have no secret (the SDK app is a public client), so it only needs an ID.
-const oauthVars = usingStoredOAuth
-	? { CLIENT_ID: clientId }
-	: { CLIENT_ID: clientId, CLIENT_SECRET: clientSecret, GRANT_TYPE: grantType };
-const useOAuth = Object.values(oauthVars).some(Boolean);
-
-let tokenProvider = null;
-
-if (useOAuth) {
-	const missing = Object.entries(oauthVars).filter(([, value]) => !value).map(([name]) => `${prefix}_${name}`);
-	if (missing.length) {
-		console.error(`sn-mcp-bridge: OAuth is partially configured — missing ${missing.join(", ")}. Set all of CLIENT_ID, CLIENT_SECRET, and GRANT_TYPE, or none of them to use basic auth.`);
-		process.exit(1);
-	}
-
-	if (grantType !== "authorization_code") {
-		console.error(`sn-mcp-bridge: unsupported grant_type '${grantType}' — only 'authorization_code' is supported`);
-		process.exit(1);
-	}
-
-	tokenProvider = new OAuthProvider({
-		instance: instanceURL,
-		clientId,
-		clientSecret,
-		redirectUri: redirectUri || DEFAULT_REDIRECT_URI,
-		refreshToken: envFor("REFRESH_TOKEN"),
-		usePkce: envFor("USE_PKCE") === "true",
-		setupCommand: setupOAuthCommand(instanceURL),
-	});
-} else if (!username || !password) {
-	console.error([
-		`sn-mcp-bridge: no OAuth app is set up for ${instanceURL}, and no username and password are configured.`,
-		"ServiceNow is retiring Basic Auth for its APIs, so OAuth is the way to connect. Run this in a terminal (no password needed), then restart the MCP server:",
-		`  ${setupOAuthCommand(instanceURL)}`,
-	].join("\n"));
-	process.exit(1);
+const instances = createInstances(urls, process.env);
+for (const instance of instances) {
+	if (instance.error) console.error(`sn-mcp-bridge: ${instance.error}`);
 }
+if (instances.every((instance) => instance.error)) process.exit(1);
 
-const client = new SnClient({
-	instance: instanceURL,
-	username,
-	password,
-	tokenProvider,
-	sessionCookie: envFor("SESSION_COOKIE"),
-	sessionToken: envFor("SESSION_TOKEN"),
-	setupCommand: tokenProvider ? undefined : setupOAuthCommand(instanceURL),
-});
-
-const basicAuthInstructions = tokenProvider ? [] : [
+const usable = instances.filter((instance) => !instance.error);
+const onBasicAuth = usable.filter((instance) => !instance.tokenProvider);
+const basicAuthInstructions = onBasicAuth.length === 0 ? [] : [
 	"",
-	`This bridge is using Basic Auth, which ServiceNow is retiring for its APIs. If requests start failing with 401s, or session tools fail because of MFA, ask the user to run this in their own terminal (no username or password needed): ${client.setupCommand}`,
+	...onBasicAuth.map((instance) => `The connection to ${instance.name} is using Basic Auth, which ServiceNow is retiring for its APIs. If requests start failing with 401s, or session tools fail because of MFA, ask the user to run this in their own terminal (no username or password needed): ${setupOAuthCommand(instance.url)}`),
 	"Do not run it yourself: it walks them through registering an OAuth application and requires them to approve access.",
+];
+// Clients may cut long instructions off, so which instances these tools reach is said first.
+const listed = instances.map((instance) => `${instance.name} (${instance.url})`).join(", ");
+const instanceInstructions = [
+	`These tools reach the ServiceNow instance${instances.length === 1 ? "" : "s"} ${listed}. When the user names one, or asks to check or change something on it, use these tools.`,
+	...(instances.length === 1 ? [] : [
+		'Every tool takes an "instance" argument. Each instance has its own data, application scope and update set, so call get_dev_context for the instance you are about to write to. If the user has not made clear which instance they mean, ask before writing.',
+	]),
+	"",
 ];
 const server = new McpServer(
 	{ name: "sn-mcp-bridge", version: VERSION },
 	{
 		instructions: [
+			...instanceInstructions,
 			"ServiceNow is a record-based development platform. All development artifacts — script includes, business rules, client scripts, UI actions, ACLs, UI policies, scheduled jobs, and more — are records in system tables. Creating, reading, updating, and deleting these records through the CRUD tools IS how you develop on the platform. There is no separate 'code layer'; the Table API is the development API.",
 			"",
 			"Key development tables:",
@@ -199,9 +132,12 @@ const server = new McpServer(
 	}
 );
 
+const { server: tools, client } = routeByInstance(server, instances);
+registerListInstances(server, instances);
+
 // ── CRUD Tools ──────────────────────────────────────────────────────────────
 
-server.registerTool(
+tools.registerTool(
 	"query_data",
 	{
 		description: "Use this tool any time that you need to query data from a ServiceNow table. Table names can be discovered by querying the sys_db_object table. Use application scopes as an indicator for which tables belong to what applications. Table names often start with the application scope prefix that they belong to",
@@ -226,7 +162,7 @@ server.registerTool(
 	}
 );
 
-server.registerTool(
+tools.registerTool(
 	"get_record",
 	{
 		description: "Use this tool to retrieve a single record by its sys_id from any ServiceNow table.",
@@ -245,7 +181,7 @@ server.registerTool(
 	}
 );
 
-server.registerTool(
+tools.registerTool(
 	"insert_record",
 	{
 		description: "Use this tool to insert a new record into a ServiceNow table",
@@ -260,7 +196,7 @@ server.registerTool(
 	}
 );
 
-server.registerTool(
+tools.registerTool(
 	"update_record",
 	{
 		description: "Use this tool to modify an existing record in a ServiceNow table",
@@ -276,7 +212,7 @@ server.registerTool(
 	}
 );
 
-server.registerTool(
+tools.registerTool(
 	"delete_record",
 	{
 		description: "Deletes a single record from a ServiceNow table by its sys_id. Use with caution — this permanently removes the record.",
@@ -300,7 +236,7 @@ const SYS_COLUMNS = [
 
 const REF_FIELD_TYPES = ["reference", "glide_list"];
 
-server.registerTool(
+tools.registerTool(
 	"get_table_schema",
 	{
 		description: "Use this tool to retrieve a descriptive table schema JSON object for a given ServiceNow table",
@@ -415,7 +351,7 @@ server.registerTool(
 
 // ── App Discovery Tools ─────────────────────────────────────────────────────
 
-server.registerTool(
+tools.registerTool(
 	"get_application_scopes",
 	{
 		description: "Use this tool to fetch all of the application scopes on an instance",
@@ -448,7 +384,7 @@ server.registerTool(
 	}
 );
 
-server.registerTool(
+tools.registerTool(
 	"get_application_tables",
 	{
 		description: "Use this tool to get all of the tables in a given application scope",
@@ -467,7 +403,7 @@ server.registerTool(
 	}
 );
 
-server.registerTool(
+tools.registerTool(
 	"get_scoped_app_files",
 	{
 		description: "Use this tool to get all of the application files (sys_metadata) for a given scoped application",
@@ -505,11 +441,11 @@ server.registerTool(
 // Application scope and update set control. Registered here because every sys_metadata write made by
 // the CRUD tools above depends on the context these manage.
 
-registerDevContextTools(server, client);
+registerDevContextTools(tools, client);
 
 // ── Aggregate Tools ─────────────────────────────────────────────────────────
 
-server.registerTool(
+tools.registerTool(
 	"aggregate_data",
 	{
 		description: "Run aggregate queries (COUNT, AVG, MIN, MAX, SUM) on a ServiceNow table with optional grouping. Use this instead of query_data when you need totals, sums, or averages — it handles the math on the server so you get exact results without needing to sum records yourself.",
@@ -558,7 +494,7 @@ server.registerTool(
 	}
 );
 
-server.registerTool(
+tools.registerTool(
 	"get_record_count",
 	{
 		description: "Get the count of records matching a query on a ServiceNow table. Lighter than aggregate_data when you only need a count.",
@@ -587,7 +523,7 @@ const DEFAULT_SCRIPT_TABLES = [
 	"sys_ui_script",
 ];
 
-server.registerTool(
+tools.registerTool(
 	"search_code",
 	{
 		description: "Search for code across ServiceNow script fields. Tries the native Code Search API first (/api/sn_codesearch), falls back to querying script tables directly if the plugin is not available.",
@@ -666,7 +602,7 @@ server.registerTool(
 
 // ── DBML Generation Tool ───────────────────────────────────────────────────
 
-server.registerTool(
+tools.registerTool(
 	"generate_dbml",
 	{
 		description: "Generate DBML (Database Markup Language) for ServiceNow tables. Provide 'table' for a single table, 'scope' for all tables in an app scope, or 'encodedQuery' for a custom sys_db_object query. Output includes table definitions with column types, reference relationships, choice enums, inheritance, and reference helper stubs for out-of-scope tables.",
@@ -697,7 +633,7 @@ server.registerTool(
 
 // ── Service Catalog Tool ───────────────────────────────────────────────────
 
-server.registerTool(
+tools.registerTool(
 	"describe_catalog_item",
 	{
 		description: [
@@ -721,9 +657,8 @@ server.registerTool(
 // built from either the OAuth token or a username and password. Without either they are not
 // registered, so the model never sees a tool it cannot call.
 
-const registerSessionTool = client.canUseSession
-	? server.registerTool.bind(server)
-	: () => {};
+const canUseSession = usable.some((instance) => instance.client.canUseSession);
+const registerSessionTool = canUseSession ? tools.registerTool : () => {};
 
 // ── Background Script Tool ──────────────────────────────────────────────────
 
@@ -943,15 +878,17 @@ registerSessionTool(
 
 // ── Start ───────────────────────────────────────────────────────────────────
 
-// Acquire a token before connecting so browser consent and any OAuth misconfiguration surface at
-// startup rather than partway through the first tool call.
-if (tokenProvider) {
+// With one instance, acquire a token before connecting so browser consent and any OAuth
+// misconfiguration surface at startup rather than partway through the first tool call. With several,
+// each signs in on first use, so one that needs attention does not stop the rest.
+const [first] = instances;
+if (instances.length === 1 && first.tokenProvider) {
 	try {
-		await tokenProvider.prime();
+		await first.tokenProvider.prime();
 	} catch (error) {
 		console.error(`sn-mcp-bridge: OAuth authorization failed — ${error.message}`);
-		if (usingStoredOAuth) {
-			console.error(`sn-mcp-bridge: this OAuth app came from setup-oauth. To authorize again, run: ${setupOAuthCommand(instanceURL)}. To go back to Basic Auth, remove this instance's entry from ${CONFIG_FILE}.`);
+		if (first.usingStoredOAuth) {
+			console.error(`sn-mcp-bridge: this OAuth app came from setup-oauth. To authorize again, run: ${setupOAuthCommand(first.url)}. To go back to Basic Auth, remove this instance's entry from ${CONFIG_FILE}.`);
 		}
 		process.exit(1);
 	}
@@ -960,6 +897,6 @@ if (tokenProvider) {
 const transport = new StdioServerTransport();
 await server.connect(transport);
 
-const mode = tokenProvider ? "oauth" : "basic";
-const sessionTools = client.canUseSession ? "session tools enabled" : "session tools disabled (no OAuth or username/password)";
-console.error(`sn-mcp-bridge running — ${instanceURL} (${mode}, ${sessionTools})`);
+const described = usable.map((instance) => `${instance.url} (${instance.tokenProvider ? "oauth" : "basic"})`).join(", ");
+const sessionTools = canUseSession ? "session tools enabled" : "session tools disabled (no OAuth or username/password)";
+console.error(`sn-mcp-bridge running — ${described}, ${sessionTools}`);

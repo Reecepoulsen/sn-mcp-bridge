@@ -13,31 +13,31 @@ import { test } from "node:test";
 // The OAuth config location is resolved at import time, so redirect HOME first.
 process.env.HOME = fs.mkdtempSync(path.join(os.tmpdir(), "sn-client-home-"));
 const {
-	CLIENTS, defaultAlias, validateAlias, bridgeCommand, mergeJsonConfig, mergeTomlConfig,
+	CLIENTS, validateAlias, bridgeCommand, mergeJsonConfig, mergeTomlConfig,
 	configPath, setupClient, parseSetupArgs,
 } = await import("../src/setup-client.js");
 
 const INSTANCE = "https://mydev01.service-now.com";
 const SERVER = { command: "npx", args: ["-y", "sn-mcp-bridge"], env: { SN_INSTANCE: INSTANCE } };
+const NEW_ENV = { SN_INSTANCES: INSTANCE };
 
 // ── Names ───────────────────────────────────────────────────────────────────
 
-test("alias: suggested from the instance, and validated", () => {
-	assert.equal(defaultAlias("https://My-Dev01.service-now.com"), "sn_my_dev01");
+test("alias: validated", () => {
 	assert.equal(validateAlias(" sn_dev "), "sn_dev");
 	for (const bad of ["", "has space", "a.b", 'q"uote', "a]b"]) assert.throws(() => validateAlias(bad), /not a usable name/);
 });
 
 test("command: npx when installed, node by path from a checkout, cmd /c only for Claude on Windows", () => {
-	assert.deepEqual(bridgeCommand({ entry: "/a/node_modules/.bin/sn-mcp-bridge" }), { command: "npx", args: ["-y", "sn-mcp-bridge"] });
+	assert.deepEqual(bridgeCommand({ entry: "/a/node_modules/.bin/sn-mcp-bridge" }), { command: "npx", args: ["-y", "sn-mcp-bridge@latest"] });
 	assert.deepEqual(bridgeCommand({ entry: "/repo/src/index.js" }), { command: "node", args: ["/repo/src/index.js"] });
-	assert.deepEqual(bridgeCommand({ entry: "", platform: "win32", wrapForWindows: true }), { command: "cmd", args: ["/c", "npx", "-y", "sn-mcp-bridge"] });
-	assert.deepEqual(bridgeCommand({ entry: "", platform: "win32" }), { command: "npx", args: ["-y", "sn-mcp-bridge"] });
+	assert.deepEqual(bridgeCommand({ entry: "", platform: "win32", wrapForWindows: true }), { command: "cmd", args: ["/c", "npx", "-y", "sn-mcp-bridge@latest"] });
+	assert.deepEqual(bridgeCommand({ entry: "", platform: "win32" }), { command: "npx", args: ["-y", "sn-mcp-bridge@latest"] });
 });
 
 test("parse: client and instance are positional, scope and alias are options", () => {
-	assert.deepEqual(parseSetupArgs(["Claude", "mydev01", "--scope", "user", "--alias=x"]), { client: "claude", instance: "mydev01", scope: "user", alias: "x" });
-	assert.deepEqual(parseSetupArgs([]), { client: undefined, instance: undefined });
+	assert.deepEqual(parseSetupArgs(["Claude", "mydev01", "--scope", "user", "--alias=x"]), { client: "claude", instances: ["mydev01"], scope: "user", alias: "x" });
+	assert.deepEqual(parseSetupArgs([]), { client: undefined, instances: [] });
 	assert.throws(() => parseSetupArgs(["--bogus"]), /unknown option/);
 });
 
@@ -146,8 +146,9 @@ async function run({ answers = {}, setup, ...overrides } = {}) {
 		platform: "darwin",
 		entry: "/a/node_modules/.bin/sn-mcp-bridge",
 		choose: async (question, options) => (asked.push(question), answers.choose?.[asked.length - 1] ?? options[0].value),
-		ask: async (question) => (asked.push(question), answers.alias ?? ""),
-		askInstance: async () => answers.instance ?? INSTANCE,
+		ask: async (question) => (asked.push(question), /instances|others/.test(question) ? answers.typed ?? INSTANCE : answers.alias ?? ""),
+		known: () => answers.known ?? [],
+		chooseMany: async (question, options, ticked) => answers.ticked ?? ticked,
 		confirm: async (question) => {
 			asked.push(question);
 			if (/Replace it/.test(question)) return answers.replace ?? false;
@@ -174,7 +175,7 @@ test("project scope creates the file, with the instance only and no credentials"
 	const { cwd, result, text } = await run({ client: "cursor", scope: "project", answers: { alias: "mydev" } });
 	assert.equal(result, true);
 	const written = JSON.parse(read(cwd, ".cursor", "mcp.json"));
-	assert.deepEqual(written, { mcpServers: { mydev: { command: "npx", args: ["-y", "sn-mcp-bridge"], env: { SN_INSTANCE: INSTANCE } } } });
+	assert.deepEqual(written, { mcpServers: { mydev: { command: "npx", args: ["-y", "sn-mcp-bridge@latest"], env: NEW_ENV } } });
 	assert.match(text, /Create .*mcp\.json/);
 	assert.equal(/PASSWORD|SECRET|USERNAME/.test(read(cwd, ".cursor", "mcp.json")), false);
 });
@@ -185,17 +186,17 @@ test("an existing file keeps its other servers, and the suggested name is used w
 		setup: ({ cwd }) => fs.writeFileSync(path.join(cwd, ".mcp.json"), JSON.stringify({ mcpServers: { keep: { command: "x" } } })),
 	});
 	const written = JSON.parse(read(cwd, ".mcp.json"));
-	assert.deepEqual(Object.keys(written.mcpServers), ["keep", "sn_mydev01"]);
+	assert.deepEqual(Object.keys(written.mcpServers), ["keep", "sn-mcp-bridge"]);
 });
 
 test("vscode entries are stdio and live under servers", async () => {
 	const { cwd } = await run({ client: "vscode", scope: "project" });
-	assert.deepEqual(JSON.parse(read(cwd, ".vscode", "mcp.json")).servers.sn_mydev01.type, "stdio");
+	assert.deepEqual(JSON.parse(read(cwd, ".vscode", "mcp.json")).servers["sn-mcp-bridge"].type, "stdio");
 });
 
 test("codex writes toml, project or user", async () => {
 	const project = await run({ client: "codex", scope: "project" });
-	assert.match(read(project.cwd, ".codex", "config.toml"), /\[mcp_servers\.sn_mydev01\.env\]\nSN_INSTANCE = "https:\/\/mydev01/);
+	assert.match(read(project.cwd, ".codex", "config.toml"), /\[mcp_servers\.sn-mcp-bridge\.env\]\nSN_INSTANCES = "https:\/\/mydev01/);
 	const user = await run({ client: "codex", scope: "user" });
 	assert.ok(fs.existsSync(path.join(user.home, ".codex", "config.toml")));
 	assert.equal(fs.existsSync(path.join(user.cwd, ".codex")), false);
@@ -203,7 +204,7 @@ test("codex writes toml, project or user", async () => {
 
 test("user scope for claude goes through the claude CLI and leaves ~/.claude.json alone", async () => {
 	const { home, claudeCalls, text } = await run({ client: "claude", scope: "user", answers: { alias: "mydev" } });
-	assert.deepEqual(claudeCalls, [["mcp", "add", "--scope", "user", "mydev", "-e", `SN_INSTANCE=${INSTANCE}`, "--", "npx", "-y", "sn-mcp-bridge"]]);
+	assert.deepEqual(claudeCalls, [["mcp", "add", "--scope", "user", "mydev", "-e", `SN_INSTANCES=${INSTANCE}`, "--", "npx", "-y", "sn-mcp-bridge@latest"]]);
 	assert.equal(fs.existsSync(path.join(home, ".claude.json")), false);
 	assert.match(text, /claude CLI/);
 });
@@ -215,27 +216,27 @@ test("user scope for claude falls back to editing the file when the CLI is missi
 	});
 	const written = JSON.parse(read(home, ".claude.json"));
 	assert.equal(written.numStartups, 3);
-	assert.deepEqual(Object.keys(written.mcpServers), ["pencil", "sn_mydev01"]);
+	assert.deepEqual(Object.keys(written.mcpServers), ["pencil", "sn-mcp-bridge"]);
 });
 
 test("replacing a claude user entry removes it through the CLI first", async () => {
 	const { claudeCalls } = await run({
-		client: "claude", scope: "user", answers: { replace: true },
-		setup: ({ home }) => fs.writeFileSync(path.join(home, ".claude.json"), JSON.stringify({ mcpServers: { sn_mydev01: { command: "old" } } })),
+		client: "claude", scope: "user", answers: { alias: "sn-mcp-bridge", replace: true },
+		setup: ({ home }) => fs.writeFileSync(path.join(home, ".claude.json"), JSON.stringify({ mcpServers: { "sn-mcp-bridge": { command: "old" } } })),
 	});
 	assert.deepEqual(claudeCalls.map((call) => call[1]), ["remove", "add"]);
 });
 
 test("an existing name is kept unless the person agrees to replace it", async () => {
-	const setup = ({ cwd }) => fs.writeFileSync(path.join(cwd, ".mcp.json"), JSON.stringify({ mcpServers: { sn_mydev01: { command: "old" } } }));
-	const kept = await run({ client: "claude", scope: "project", setup });
+	const setup = ({ cwd }) => fs.writeFileSync(path.join(cwd, ".mcp.json"), JSON.stringify({ mcpServers: { "sn-mcp-bridge": { command: "old" } } }));
+	const kept = await run({ client: "claude", scope: "project", setup, answers: { alias: "sn-mcp-bridge" } });
 	assert.equal(kept.result, true);
-	assert.equal(JSON.parse(read(kept.cwd, ".mcp.json")).mcpServers.sn_mydev01.command, "old");
+	assert.equal(JSON.parse(read(kept.cwd, ".mcp.json")).mcpServers["sn-mcp-bridge"].command, "old");
 	assert.match(kept.text, /already has/);
 	assert.equal(kept.asked.some((q) => /Write it/.test(q)), false);
 
-	const replaced = await run({ client: "claude", scope: "project", setup, answers: { replace: true } });
-	assert.equal(JSON.parse(read(replaced.cwd, ".mcp.json")).mcpServers.sn_mydev01.command, "npx");
+	const replaced = await run({ client: "claude", scope: "project", setup, answers: { alias: "sn-mcp-bridge", replace: true } });
+	assert.equal(JSON.parse(read(replaced.cwd, ".mcp.json")).mcpServers["sn-mcp-bridge"].command, "npx");
 });
 
 test("declining the write leaves no file", async () => {
@@ -261,7 +262,8 @@ test("asks the questions it was not given, in order, and offers a default name",
 	const { asked } = await run({ answers: { choose: ["codex", "project"] } });
 	assert.match(asked[0], /Which client/);
 	assert.match(asked[1], /scoped to the project or to the user/);
-	assert.match(asked[2], /Name for this connection/);
+	assert.match(asked[2], /Which instances/);
+	assert.match(asked[3], /Name for this connection/);
 });
 
 test("an unknown client or scope is an error before anything is asked or written", async () => {

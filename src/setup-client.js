@@ -1,63 +1,22 @@
 /**
  * The `setup` command: adds the bridge to an AI client's MCP config so a project (or a whole user
  * account) can use it. It asks which client, whether the config is for this project or for the user,
- * which instance, and what to call the connection. It creates the config file when there is none and
- * otherwise adds one entry to it, leaving every other server alone. Nothing secret is written: the
- * entry holds only SN_INSTANCE, and `setup-oauth` handles authorization.
+ * which instances, and what to call the connection. It creates the config file when there is none and
+ * otherwise adds one entry to it, leaving every other server alone. Where the file already has a
+ * bridge entry, its instances can be changed there. Nothing secret is written: the
+ * entry holds only SN_INSTANCES, and `setup-oauth` handles authorization.
  */
 
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
-import { askValue, askToConfirm, askChoice } from "./prompts.js";
-import { setupOAuth, normalizeInstance, askForInstance } from "./setup-oauth.js";
+import { askValue, askToConfirm, askChoice, askMany, Cancelled } from "./prompts.js";
+import { setupOAuth, normalizeInstance, readStoredOAuth, savedInstances } from "./setup-oauth.js";
+import { CLIENTS, configPath, indentOf, readIfExists, runClaude, tomlTableHeader, tomlBlock, bridgePackage } from "./client-configs.js";
+import { planFile, applyChange, describeChange, offerMigration } from "./migrate.js";
+import { listInstances } from "./instances.js";
 
-/**
- * Where each client keeps its MCP servers. `key` is the object that holds them in a JSON file.
- * `project` is relative to the project folder. `user` is a function of the home folder and platform.
- */
-export const CLIENTS = {
-	claude: {
-		label: "Claude Code",
-		key: "mcpServers",
-		project: ".mcp.json",
-		user: (home) => path.join(home, ".claude.json"),
-	},
-	codex: {
-		label: "OpenAI Codex",
-		format: "toml",
-		project: path.join(".codex", "config.toml"),
-		user: (home) => path.join(home, ".codex", "config.toml"),
-	},
-	vscode: {
-		label: "VS Code (GitHub Copilot)",
-		key: "servers",
-		stdio: true,
-		project: path.join(".vscode", "mcp.json"),
-		user: (home, platform) => platform === "darwin"
-			? path.join(home, "Library", "Application Support", "Code", "User", "mcp.json")
-			: platform === "win32"
-				? path.join(process.env.APPDATA || path.join(home, "AppData", "Roaming"), "Code", "User", "mcp.json")
-				: path.join(home, ".config", "Code", "User", "mcp.json"),
-	},
-	cursor: {
-		label: "Cursor",
-		key: "mcpServers",
-		project: path.join(".cursor", "mcp.json"),
-		user: (home) => path.join(home, ".cursor", "mcp.json"),
-	},
-};
-
-/**
- * @name defaultAlias
- * @description The connection name suggested for an instance, e.g. https://my-dev01.service-now.com → sn_my_dev01.
- * @param {string} instance - The instance URL
- * @returns {string}
- */
-export function defaultAlias(instance) {
-	return `sn_${new URL(instance).hostname.split(".")[0].toLowerCase().replace(/-/g, "_")}`;
-}
+export { CLIENTS, configPath };
 
 /**
  * @name validateAlias
@@ -87,18 +46,8 @@ export function bridgeCommand({ entry = process.argv[1] || "", platform = proces
 	const installed = !entry || /[\\/]node_modules[\\/]/.test(entry);
 	if (!installed) return { command: "node", args: [path.resolve(entry)] };
 	return platform === "win32" && wrapForWindows
-		? { command: "cmd", args: ["/c", "npx", "-y", "sn-mcp-bridge"] }
-		: { command: "npx", args: ["-y", "sn-mcp-bridge"] };
-}
-
-/**
- * @name indentOf
- * @description Finds the indentation a JSON file already uses, so edits match it.
- * @param {string} text - The file's text
- * @returns {string}
- */
-function indentOf(text) {
-	return /^([ \t]+)\S/m.exec(text)?.[1] || "  ";
+		? { command: "cmd", args: ["/c", "npx", "-y", bridgePackage] }
+		: { command: "npx", args: ["-y", bridgePackage] };
 }
 
 /**
@@ -142,17 +91,6 @@ export function mergeJsonConfig(text, { key, alias, server, replace = false }) {
 }
 
 /**
- * @name tomlTableHeader
- * @description Matches the header of a server's table or its sub-tables in a Codex config.
- * @param {string} alias - The connection name
- * @returns {RegExp}
- */
-function tomlTableHeader(alias) {
-	const name = alias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-	return new RegExp(`^\\s*\\[\\s*mcp_servers\\s*\\.\\s*("${name}"|'${name}'|${name})\\s*(\\.[^\\]]*)?\\]\\s*(#.*)?$`);
-}
-
-/**
  * @name mergeTomlConfig
  * @description Adds a server to the text of a Codex config.toml. The new tables are appended, so the
  * rest of the file, comments included, is untouched.
@@ -178,67 +116,13 @@ export function mergeTomlConfig(text, { alias, server, replace = false }) {
 		}).join("\n");
 	}
 
-	const block = [
-		`[mcp_servers.${alias}]`,
-		`command = ${JSON.stringify(server.command)}`,
-		`args = ${JSON.stringify(server.args)}`,
-		"",
-		`[mcp_servers.${alias}.env]`,
-		...Object.entries(server.env).map(([name, value]) => `${name} = ${JSON.stringify(value)}`),
-		"",
-	].join("\n");
+	const block = tomlBlock(alias, server);
 	const trimmed = base.replace(/\s+$/, "");
 
 	return {
 		content: (trimmed ? `${trimmed}\n\n` : "") + block,
 		action: text === null ? "created" : had ? "replaced" : "added",
 	};
-}
-
-/**
- * @name configPath
- * @description Where a client's config lives for a scope.
- * @param {string} client - A key of CLIENTS
- * @param {"project"|"user"} scope - Whether the config is for this project or for the user
- * @param {object} options
- * @param {string} options.cwd - The project folder
- * @param {string} options.home - The user's home folder
- * @param {string} options.platform - process.platform
- * @returns {string}
- */
-export function configPath(client, scope, { cwd, home, platform }) {
-	const spec = CLIENTS[client];
-	return scope === "project" ? path.join(cwd, spec.project) : spec.user(home, platform);
-}
-
-/**
- * @name readIfExists
- * @description Reads a file, or returns null when it is not there.
- * @param {string} file - The path
- * @returns {string|null}
- */
-function readIfExists(file) {
-	try {
-		return fs.readFileSync(file, "utf8");
-	} catch (error) {
-		if (error.code === "ENOENT") return null;
-		throw error;
-	}
-}
-
-/**
- * @name runClaude
- * @description Runs the claude CLI. Returns null when it is not installed, so the caller can fall back.
- * @param {string[]} args - Arguments for claude
- * @returns {string|null}
- */
-function runClaude(args) {
-	try {
-		return execFileSync("claude", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-	} catch (error) {
-		if (error.code === "ENOENT") return null;
-		throw new Error(`SnClient - runClaude: claude ${args.slice(0, 3).join(" ")} failed: ${(error.stderr || error.message).toString().trim()}`);
-	}
 }
 
 /**
@@ -258,7 +142,7 @@ function runClaude(args) {
  */
 function addServer({ client, scope, alias, instance, file, bridge, replace, dryRun, claude }) {
 	const spec = CLIENTS[client];
-	const env = { SN_INSTANCE: instance };
+	const env = { SN_INSTANCES: instance };
 	const server = { ...(spec.stdio ? { type: "stdio" } : {}), command: bridge.command, args: bridge.args, env };
 	const text = readIfExists(file);
 
@@ -270,7 +154,7 @@ function addServer({ client, scope, alias, instance, file, bridge, replace, dryR
 	// ~/.claude.json is Claude Code's live state file, so let Claude Code write it when it can.
 	if (client === "claude" && scope === "user") {
 		if (merged.action === "replaced") claude(["mcp", "remove", "--scope", "user", alias]);
-		const out = claude(["mcp", "add", "--scope", "user", alias, "-e", `SN_INSTANCE=${instance}`, "--", bridge.command, ...bridge.args]);
+		const out = claude(["mcp", "add", "--scope", "user", alias, "-e", `SN_INSTANCES=${instance}`, "--", bridge.command, ...bridge.args]);
 		if (out !== null) return { action: merged.action, via: "claude CLI" };
 	}
 
@@ -280,22 +164,64 @@ function addServer({ client, scope, alias, instance, file, bridge, replace, dryR
 }
 
 /**
+ * @name splitInstances
+ * @description Reads instance names or URLs separated by commas or spaces.
+ * @param {string} typed - What was typed
+ * @returns {string[]} Instance URLs
+ */
+function splitInstances(typed) {
+	return String(typed || "").split(/[\s,]+/).filter(Boolean).map(normalizeInstance);
+}
+
+/**
+ * @name askForInstances
+ * @description Asks which instances an entry should serve: a tick list of the ones already known,
+ * then any others typed in.
+ * @param {object} options
+ * @param {string[]} options.known - Instance URLs that can be ticked
+ * @param {string[]} options.current - Those the entry already serves, ticked to begin with
+ * @param {function} options.chooseMany - Shows the tick list
+ * @param {function} options.ask - Asks for a line of text
+ * @returns {Promise<string[]>} Instance URLs
+ */
+async function askForInstances({ known, current, chooseMany, ask }) {
+	const host = (url) => new URL(url).host;
+	const picked = known.length === 0 ? [] : await chooseMany(
+		"Which instances should it connect to? (space ticks, enter continues)",
+		known.map((url) => ({ value: url, label: host(url), hint: readStoredOAuth(url) ? "authorized" : undefined })),
+		current,
+	);
+	const typed = await ask(known.length ? "Any others to add? (names or URLs, or leave empty)" : "Which instances? (separate several with commas)", {
+		placeholder: "mydev01, mytest01",
+		validate: (value) => {
+			try {
+				if (splitInstances(value).length === 0 && picked.length === 0) return "Name at least one instance";
+			} catch {
+				return "Enter instance names, hosts or URLs";
+			}
+		},
+	});
+	return [...picked, ...splitInstances(typed)];
+}
+
+/**
  * @name setupClient
  * @description Runs the setup command's questions and writes the config.
  * @param {object} options
  * @param {string} [options.client] - A key of CLIENTS; asked when missing
  * @param {"project"|"user"} [options.scope] - Asked when missing
- * @param {string} [options.instance] - Instance name or URL; asked when missing
+ * @param {string[]} [options.instances] - Instance names or URLs; asked when missing
  * @param {string} [options.alias] - Connection name; asked when missing
  * @param {string} [options.cwd] - The project folder
  * @param {string} [options.home] - The user's home folder
  * @param {string} [options.platform] - process.platform
  * @param {string} [options.entry] - Path of the running entry script
  * @param {function} [options.choose] - Asks for one of a list; resolves to its value
+ * @param {function} [options.chooseMany] - Asks for any number of a list; resolves to their values
  * @param {function} [options.ask] - Asks for a line of text
  * @param {function} [options.confirm] - Asks a yes/no question; takes { defaultYes }
- * @param {function} [options.askInstance] - Asks which instance
- * @param {function} [options.runOAuth] - Runs setup-oauth for the instance
+ * @param {function} [options.known] - The instances already authorized
+ * @param {function} [options.runOAuth] - Runs setup-oauth for one instance
  * @param {function} [options.claude] - Runs the claude CLI
  * @param {function} [options.log] - Writes a line
  * @param {boolean} [options.isInteractive] - Whether a person is at a terminal
@@ -304,16 +230,17 @@ function addServer({ client, scope, alias, instance, file, bridge, replace, dryR
 export async function setupClient({
 	client,
 	scope,
-	instance,
+	instances,
 	alias,
 	cwd = process.cwd(),
 	home = os.homedir(),
 	platform = process.platform,
 	entry = process.argv[1],
 	choose = askChoice,
+	chooseMany = askMany,
 	ask = askValue,
 	confirm = askToConfirm,
-	askInstance = askForInstance,
+	known = savedInstances,
 	runOAuth = (url) => setupOAuth({ instance: url }),
 	claude = runClaude,
 	log = console.error,
@@ -322,6 +249,9 @@ export async function setupClient({
 	if (!isInteractive) {
 		throw new Error("SnClient - setupClient: this command asks questions, so it has to be run by a person in an interactive terminal");
 	}
+
+	const run = entry && !/[\\/]node_modules[\\/]/.test(entry) ? `node "${path.resolve(entry)}"` : "npx sn-mcp-bridge";
+	await offerMigration({ command: run, cwd, home, platform, confirm, claude, log, isInteractive });
 
 	client = client || await choose("Which client do you want to set up?", Object.entries(CLIENTS).map(([value, spec]) => ({ value, label: spec.label })));
 	if (!CLIENTS[client]) throw new Error(`SnClient - setupClient: unknown client "${client}". Choose one of: ${Object.keys(CLIENTS).join(", ")}`);
@@ -333,11 +263,70 @@ export async function setupClient({
 	]);
 	if (!["project", "user"].includes(scope)) throw new Error(`SnClient - setupClient: scope must be "project" or "user", not "${scope}"`);
 
-	const typed = instance || await askInstance();
-	if (!typed) throw new Error("SnClient - setupClient: no instance was given");
-	instance = normalizeInstance(typed);
+	const file = configPath(client, scope, { cwd, home, platform });
+	const host = (url) => new URL(url).host;
+	const unique = (urls) => listInstances({ SN_INSTANCES: urls.join(" ") });
 
-	const suggested = defaultAlias(instance);
+	// One entry serves every instance, so an existing one is changed unless a different name was asked for.
+	const found = planFile(client, file, { instances: [] }).change;
+	const existing = found?.merged.length === 1 && (!alias || alias === found.name) ? found : null;
+	const current = existing ? listInstances(existing.before[existing.name].env) : [];
+	if (existing) log(`\n"${existing.name}" in ${file} connects to ${current.map(host).join(", ")}.`);
+
+	// Instances named on the command line are added; ticking them instead can also take some away.
+	instances = instances?.length
+		? unique([...current, ...instances.map(normalizeInstance)])
+		: unique(await askForInstances({ known: unique([...current, ...known()]), current, chooseMany, ask }));
+	if (instances.length === 0) throw new Error("SnClient - setupClient: no instance was given");
+
+	const offerOAuth = async () => {
+		const pending = instances.filter((url) => !readStoredOAuth(url));
+		if (pending.length === 0) {
+			log("Every instance is already authorized.");
+			return;
+		}
+		const later = () => pending.forEach((url) => log(`  ${run} setup-oauth ${url}`));
+		if (!(await confirm(`Set up OAuth for ${pending.map(host).join(", ")} now?`, { defaultYes: true }))) {
+			log("Run these when you are ready:");
+			later();
+			return;
+		}
+		for (const [index, url] of [...pending].entries()) {
+			log(`\n${host(url)} (${index + 1} of ${pending.length})`);
+			try {
+				await runOAuth(url);
+				pending.splice(pending.indexOf(url), 1);
+			} catch (error) {
+				if (error instanceof Cancelled) throw error;
+				log(`Could not authorize ${host(url)}: ${error.message}`);
+			}
+		}
+		if (pending.length) {
+			log("\nStill to authorize:");
+			later();
+		}
+	};
+
+	if (existing) {
+		if (instances.join() === current.join()) {
+			log("No change to its instances.");
+		} else {
+			const { change } = planFile(client, file, { instances });
+			log(describeChange(change));
+			if (!(await confirm("Update this entry?", { defaultYes: true }))) {
+				log("Cancelled. Nothing was written.");
+				return false;
+			}
+			applyChange(change, scope, claude);
+			log(`Done. ${spec.label} will pick it up the next time it starts or reloads its MCP servers.`);
+		}
+		await offerOAuth();
+		return true;
+	}
+
+	const instance = instances.join(",");
+	const taken = (name) => addServer({ client, scope, alias: name, instance, file, bridge: bridgeCommand({ entry, platform }), claude, replace: false, dryRun: true }).action === "exists";
+	const suggested = taken("sn-mcp-bridge") ? `sn_${new URL(instances[0]).hostname.split(".")[0].toLowerCase().replace(/-/g, "_")}` : "sn-mcp-bridge";
 	const checkName = (value) => {
 		try {
 			if (value.trim()) validateAlias(value);
@@ -347,7 +336,6 @@ export async function setupClient({
 	};
 	alias = validateAlias(alias || (await ask("Name for this connection", { placeholder: suggested, validate: checkName })).trim() || suggested);
 
-	const file = configPath(client, scope, { cwd, home, platform });
 	const bridge = bridgeCommand({ entry, platform, wrapForWindows: client === "claude" });
 	const common = { client, scope, alias, instance, file, bridge, claude };
 
@@ -364,7 +352,7 @@ export async function setupClient({
 	}
 
 	const verb = { created: "Create", added: "Add the entry to", replaced: "Replace the entry in" }[action];
-	log(`\n${verb} ${file}:\n  name:     ${alias}\n  instance: ${instance}\n  runs:     ${[bridge.command, ...bridge.args].join(" ")}\n`);
+	log(`\n${verb} ${file}:\n  name:     ${alias}\n  instances: ${instances.map(host).join(", ")}\n  runs:     ${[bridge.command, ...bridge.args].join(" ")}\n`);
 	if (!(await confirm("Write it?", { defaultYes: true }))) {
 		log("Cancelled. Nothing was written.");
 		return false;
@@ -375,19 +363,15 @@ export async function setupClient({
 	if (client === "claude" && scope === "project") log("Claude Code asks you to approve a project's MCP servers the first time it sees one.");
 	if (client === "codex" && scope === "project") log("Codex only reads a project's .codex/config.toml in a project you have marked as trusted.");
 
-	if (await confirm("Set up OAuth for this instance now?", { defaultYes: true })) {
-		await runOAuth(instance);
-	} else {
-		log(`Run this when you are ready: ${bridge.command === "node" ? `node "${bridge.args[0]}"` : "npx sn-mcp-bridge"} setup-oauth ${instance}`);
-	}
+	await offerOAuth();
 	return true;
 }
 
 /**
  * @name parseSetupArgs
- * @description Reads `setup [client] [instance] [--scope x] [--alias y]`.
+ * @description Reads `setup [client] [instance...] [--scope x] [--alias y]`.
  * @param {string[]} args - The arguments after "setup"
- * @returns {{ client?: string, instance?: string, scope?: string, alias?: string }}
+ * @returns {{ client?: string, instances: string[], scope?: string, alias?: string }}
  */
 export function parseSetupArgs(args) {
 	const options = {};
@@ -398,6 +382,7 @@ export function parseSetupArgs(args) {
 		else if (args[i].startsWith("--")) throw new Error(`SnClient - parseSetupArgs: unknown option ${args[i]}`);
 		else positional.push(args[i]);
 	}
-	const [client, instance] = positional;
-	return { client: client?.toLowerCase(), instance, ...options };
+	const [client, ...rest] = positional;
+	const instances = rest.flatMap((word) => word.split(",")).filter(Boolean);
+	return { client: client?.toLowerCase(), instances, ...options };
 }

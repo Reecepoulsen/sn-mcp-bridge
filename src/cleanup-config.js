@@ -8,6 +8,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
+import { listInstances } from "./instances.js";
 
 const CONFIG_FILES = [".mcp.json", ".cursor/mcp.json", ".vscode/mcp.json"];
 
@@ -88,7 +89,7 @@ function withoutCredentials(server, names) {
  * @param {object} server - The server entry
  * @returns {string}
  */
-function describeEntry(server) {
+export function describeEntry(server) {
 	const env = Object.entries(server.env || {})
 		.map(([name, value]) => `${name}=${/PASSWORD|SECRET|TOKEN|COOKIE/i.test(name) ? "********" : value}`);
 	return `    command: ${[server.command, ...(server.args || [])].join(" ")}\n    env:     ${env.join(", ") || "(none)"}`;
@@ -127,10 +128,15 @@ export function planCleanup({ instance, cwd, entry }) {
 		let touched = false;
 		for (const servers of [config.mcpServers, config.servers]) {
 			for (const [serverName, server] of Object.entries(servers || {})) {
-				const target = server.env?.SN_INSTANCE;
-				if (!target || !URL.canParse(target) || new URL(target).host !== host) continue;
+				let targets = [];
+				try {
+					targets = listInstances(server.env || {});
+				} catch {
+					// An entry whose instance cannot be read is not this one.
+				}
+				if (!targets.some((target) => new URL(target).host === host)) continue;
 
-				const next = withoutCredentials(server, names);
+				const next = withoutCredentials(server, targets.length > 1 ? names.slice(0, 2) : names);
 				if (!next) continue;
 
 				if (!runsThisBridge([server.command, ...(server.args || [])], entry, cwd)) {
