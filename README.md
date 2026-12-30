@@ -15,7 +15,7 @@ The server acts as whichever ServiceNow user approves access, so it can only tou
 
 Authentication is OAuth 2.0 using the app ServiceNow already ships for its SDK, so there is nothing to register and no password to store. Basic Auth still works as a legacy option while your instance allows it, but ServiceNow is retiring it for APIs. See [Authentication](#authentication).
 
-There are a lot of open-source ServiceNow MCP servers. This one tries to stay simple and easy to change: plain JavaScript, no build step, Node.js 18+, two dependencies, and adding a tool is one `server.registerTool()` call.
+There are a lot of open-source ServiceNow MCP servers. This one tries to stay simple and easy to change: plain JavaScript, no build step, Node.js 20.12+, three dependencies, and adding a tool is one `server.registerTool()` call.
 
 ## Quick Start
 
@@ -25,7 +25,7 @@ Run this in your project folder:
 npx sn-mcp-bridge setup
 ```
 
-It asks four things:
+It asks four things (arrow keys to choose, Ctrl+C to stop):
 
 1. Which client: Claude Code, OpenAI Codex, VS Code (GitHub Copilot) or Cursor
 2. Whether the config is scoped to the project or to the user
@@ -34,7 +34,7 @@ It asks four things:
 
 Before writing anything, it shows you the file and asks for a yes. If the config file doesn't exist, it creates one. If it does, it adds a single entry and leaves everything else alone, including other servers, settings and the comments in Codex's TOML. If it can't edit a file safely (VS Code's `mcp.json` with comments in it, for example), it leaves the file alone and prints the entry for you to add. The entry only contains `SN_INSTANCE`, so nothing secret is written. Last, it offers to run [`setup-oauth`](#set-up-oauth-with-one-command) so you can approve access.
 
-If you already know the answers, you can pass them in:
+`npx sn-mcp-bridge --help` lists the commands, and `setup --help` or `setup-oauth --help` describes one. If you already know the answers, you can pass them in:
 
 ```bash
 npx sn-mcp-bridge setup claude mydev01 --scope project --alias sn_mydev01
@@ -364,7 +364,7 @@ These only apply to Basic Auth, and `USERNAME` and `PASSWORD` are still needed f
 
 ## Requirements
 
-- Node.js 18+
+- Node.js 20.12+
 - A ServiceNow instance with REST API access
 - A browser to approve access, and an instance that has the ServiceNow SDK OAuth app or lets you register your own (see [Authentication](#authentication)). Basic Auth credentials work only while your instance allows them.
 
