@@ -29,7 +29,7 @@ export const CONFIG_FILE = path.join(CACHE_DIR, "config.json");
 export function setupOAuthCommand(instance, entry = process.argv[1] || "") {
 	const installed = !entry || /[\\/]node_modules[\\/]/.test(entry);
 	const run = installed ? "npx sn-mcp-bridge" : `node "${entry}"`;
-	return `${run} setup-oauth ${instance}`;
+	return `${run} setup-oauth ${shortInstance(instance)}`;
 }
 
 /**
@@ -48,6 +48,16 @@ export function normalizeInstance(input) {
 	} catch {
 		throw new Error(`SnClient - normalizeInstance: "${input}" is not a valid instance name or URL`);
 	}
+}
+
+/**
+ * @name shortInstance
+ * @description The shortest way to write an instance: its name on service-now.com, else the URL.
+ * @param {string} url - An instance URL from normalizeInstance
+ * @returns {string}
+ */
+export function shortInstance(url) {
+	return /^https:\/\/([^./:]+)\.service-now\.com$/.exec(url)?.[1] ?? url;
 }
 
 /**

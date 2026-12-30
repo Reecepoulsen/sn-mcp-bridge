@@ -9,7 +9,6 @@ import { describeCatalogItem } from "./catalog.js";
 import { ok, tableParams } from "./mcp-helpers.js";
 import { setupOAuth, setupOAuthCommand, normalizeInstance, askForInstance, CONFIG_FILE } from "./setup-oauth.js";
 import { listInstances, createInstances, routeByInstance, registerListInstances, readSetting } from "./instances.js";
-import { migrate, parseMigrateArgs } from "./migrate.js";
 import { setupClient, parseSetupArgs } from "./setup-client.js";
 import { registerDevContextTools } from "./code_management_and_migration/dev-context.js";
 import { answerCli, VERSION } from "./help.js";
@@ -37,7 +36,7 @@ function fail(error) {
 }
 
 // The terminal commands open with the header. The server never does.
-if (["setup", "setup-oauth", "migrate"].includes(process.argv[2]) && process.stdin.isTTY && process.stderr.isTTY) {
+if (["setup", "setup-oauth"].includes(process.argv[2]) && process.stdin.isTTY && process.stderr.isTTY) {
 	console.error(banner(VERSION, process.stderr));
 }
 
@@ -46,16 +45,6 @@ if (["setup", "setup-oauth", "migrate"].includes(process.argv[2]) && process.std
 if (process.argv[2] === "setup") {
 	try {
 		const done = await setupClient(parseSetupArgs(process.argv.slice(3)));
-		process.exit(done ? 0 : 1);
-	} catch (error) {
-		fail(error);
-	}
-}
-
-// `sn-mcp-bridge migrate` merges per-instance MCP entries into one. Also a one-off terminal command.
-if (process.argv[2] === "migrate") {
-	try {
-		const done = await migrate(parseMigrateArgs(process.argv.slice(3)));
 		process.exit(done ? 0 : 1);
 	} catch (error) {
 		fail(error);

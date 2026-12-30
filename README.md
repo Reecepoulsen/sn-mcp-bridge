@@ -78,7 +78,7 @@ Add this to `.mcp.json` in your project root. To make it available in every proj
 			"command": "npx",
 			"args": ["-y", "sn-mcp-bridge@latest"],
 			"env": {
-				"SN_INSTANCES": "https://mydev01.service-now.com"
+				"SN_INSTANCES": "mydev01"
 			}
 		}
 	}
@@ -95,7 +95,7 @@ command = "npx"
 args = ["-y", "sn-mcp-bridge@latest"]
 
 [mcp_servers.sn-mcp-bridge.env]
-SN_INSTANCES = "https://mydev01.service-now.com"
+SN_INSTANCES = "mydev01"
 ```
 
 ### VS Code (GitHub Copilot)
@@ -110,7 +110,7 @@ Add this to `.vscode/mcp.json` in your project:
 			"command": "npx",
 			"args": ["-y", "sn-mcp-bridge@latest"],
 			"env": {
-				"SN_INSTANCES": "https://mydev01.service-now.com"
+				"SN_INSTANCES": "mydev01"
 			}
 		}
 	}
@@ -128,7 +128,7 @@ Add this to `.cursor/mcp.json` in your project:
 			"command": "npx",
 			"args": ["-y", "sn-mcp-bridge@latest"],
 			"env": {
-				"SN_INSTANCES": "https://mydev01.service-now.com"
+				"SN_INSTANCES": "mydev01"
 			}
 		}
 	}
@@ -146,7 +146,7 @@ If you registered your own app and don't want to use `setup-oauth`, put the OAut
 			"command": "npx",
 			"args": ["-y", "sn-mcp-bridge@latest"],
 			"env": {
-				"SN_INSTANCES": "https://mydev01.service-now.com",
+				"SN_INSTANCES": "mydev01",
 				"SN_MYDEV01_CLIENT_ID": "your_client_id",
 				"SN_MYDEV01_CLIENT_SECRET": "your_client_secret",
 				"SN_MYDEV01_GRANT_TYPE": "authorization_code"
@@ -168,16 +168,15 @@ Run `setup-oauth` once for each. Every tool then takes an `instance` argument, n
 
 `SN_INSTANCE` with a single instance still works. With more than one, settings need the instance's own name (`SN_MYDEV01_PASSWORD`): an unprefixed `SN_PASSWORD` is ignored, so it's never sent to the wrong instance. With several instances, each signs in on first use and not at startup.
 
-#### Migrating from one entry per instance
+#### Upgrading from one entry per instance
 
-The first time you run `setup` in a folder that has separate entries, it offers to merge them. It asks once per folder. To do it later, or for your user-level configs:
+Run `setup` and choose the client and scope. If that config has a separate entry for each instance, it shows the merged entry and asks before writing:
 
 ```bash
-npx sn-mcp-bridge migrate
-npx sn-mcp-bridge migrate --scope user
+npx -y sn-mcp-bridge@latest setup
 ```
 
-It shows the change and asks before writing, and keeps no backup. Entries it doesn't fully understand, such as disabled ones, unfamiliar wrappers or JSON with comments, are left alone and named. Tool permissions you granted under the old server names don't carry over, and allowing a tool on the new entry allows it on every instance in it.
+It keeps no backup. Entries it doesn't fully understand, such as disabled ones, unfamiliar wrappers or JSON with comments, are left alone and named. Tool permissions you granted under the old server names don't carry over, and allowing a tool on the new entry allows it on every instance in it.
 
 ## Tools
 
@@ -352,7 +351,7 @@ Then change your MCP config to start the bridge through `secretless-ai run`. The
 			"command": "npx",
 			"args": ["-y", "secretless-ai", "run", "--only", "SN_MYDEV01_USERNAME,SN_MYDEV01_PASSWORD", "--", "npx", "-y", "sn-mcp-bridge@latest"],
 			"env": {
-				"SN_INSTANCES": "https://mydev01.service-now.com"
+				"SN_INSTANCES": "mydev01"
 			}
 		}
 	}
@@ -368,7 +367,7 @@ For more than one instance, store each instance's credentials under its own pref
 			"command": "npx",
 			"args": ["-y", "secretless-ai", "run", "--only", "SN_MYDEV01_USERNAME,SN_MYDEV01_PASSWORD,SN_MYPROD01_USERNAME,SN_MYPROD01_PASSWORD", "--", "npx", "-y", "sn-mcp-bridge@latest"],
 			"env": {
-				"SN_INSTANCES": "https://mydev01.service-now.com,https://myprod01.service-now.com"
+				"SN_INSTANCES": "mydev01,myprod01"
 			}
 		}
 	}

@@ -12,7 +12,6 @@ const ROOT = `sn-mcp-bridge ${VERSION}: an MCP server for the ServiceNow Table A
 Usage:
   sn-mcp-bridge setup [client] [instance…]  Add the bridge to an AI client's MCP config
   sn-mcp-bridge setup-oauth [instance]      Approve access to an instance with OAuth
-  sn-mcp-bridge migrate                     Merge per-instance MCP entries into one
   sn-mcp-bridge                             Start the server (your AI client does this; needs SN_INSTANCES)
 
   -h, --help       Show help, also for one command
@@ -26,13 +25,9 @@ Adds the bridge to an AI client's MCP config, asking for whatever is not given.
   client     claude, codex, vscode or cursor
   instance   Names (mydev01), hosts or URLs, as many as you like
   --scope    Write the config for this project or for your user account
-  --alias    Name for the connection (default sn-mcp-bridge). Run setup again to add or remove instances.`,
-	migrate: `Usage: sn-mcp-bridge migrate [--scope project|user]
+  --alias    Name for the connection (default sn-mcp-bridge). Run setup again to add or remove instances.
 
-Finds MCP entries that each connect to one instance and merges them into a single entry. Shows the
-change and asks before writing.
-
-  --scope    This folder's configs (default) or your user account's`,
+If the config has a separate entry for each instance, setup offers to merge them first.`,
 	"setup-oauth": `Usage: sn-mcp-bridge setup-oauth [instance]
 
 Approves access in your browser and saves the OAuth settings for an instance.
@@ -59,6 +54,8 @@ export function answerCli(args, { hasInstance, isInteractive }) {
 	if (command === "--version" || command === "-v") return { text: VERSION, code: 0 };
 	if (command === "help") return help(rest[0]);
 	if (command === "--help" || command === "-h") return help();
+	// 2.0.0 had this command, so say where it went.
+	if (command === "migrate") return wrong("migrate is now part of setup. Run: sn-mcp-bridge setup", "setup");
 	if (!Object.hasOwn(TOPICS, command)) return wrong(`unknown command "${command}"`);
 	if (rest.includes("--help") || rest.includes("-h")) return help(command);
 	if (command === "setup-oauth") {

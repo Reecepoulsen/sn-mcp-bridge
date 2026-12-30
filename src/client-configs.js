@@ -1,6 +1,6 @@
 /**
  * Where each AI client keeps its MCP servers, and the small pieces needed to read and write those
- * files. Shared by the setup and migrate commands.
+ * files. Used by the setup command.
  */
 
 import fs from "node:fs";
