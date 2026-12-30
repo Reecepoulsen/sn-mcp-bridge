@@ -328,8 +328,8 @@ export async function setupClient({
 	const spec = CLIENTS[client];
 
 	scope = scope || await choose("Should the MCP server be scoped to the project or to the user?", [
-		{ value: "project", label: "Project" },
-		{ value: "user", label: "User" },
+		{ value: "project", label: "Project", hint: configPath(client, "project", { cwd, home, platform }) },
+		{ value: "user", label: "User", hint: configPath(client, "user", { cwd, home, platform }) },
 	]);
 	if (!["project", "user"].includes(scope)) throw new Error(`SnClient - setupClient: scope must be "project" or "user", not "${scope}"`);
 
@@ -338,7 +338,14 @@ export async function setupClient({
 	instance = normalizeInstance(typed);
 
 	const suggested = defaultAlias(instance);
-	alias = validateAlias(alias || (await ask(`Name for this connection [${suggested}]: `)).trim() || suggested);
+	const checkName = (value) => {
+		try {
+			if (value.trim()) validateAlias(value);
+		} catch {
+			return 'Use letters, numbers, "_" and "-" only';
+		}
+	};
+	alias = validateAlias(alias || (await ask("Name for this connection", { placeholder: suggested, validate: checkName })).trim() || suggested);
 
 	const file = configPath(client, scope, { cwd, home, platform });
 	const bridge = bridgeCommand({ entry, platform, wrapForWindows: client === "claude" });
@@ -348,7 +355,7 @@ export async function setupClient({
 	let replace = false;
 	if (action === "exists") {
 		log(`\n${file} already has a "${alias}" entry.`);
-		replace = await confirm("Replace it? [y/N] ");
+		replace = await confirm("Replace it?");
 		if (!replace) {
 			log("Left it as it is.");
 			return true;
@@ -358,7 +365,7 @@ export async function setupClient({
 
 	const verb = { created: "Create", added: "Add the entry to", replaced: "Replace the entry in" }[action];
 	log(`\n${verb} ${file}:\n  name:     ${alias}\n  instance: ${instance}\n  runs:     ${[bridge.command, ...bridge.args].join(" ")}\n`);
-	if (!(await confirm("Write it? [Y/n] ", { defaultYes: true }))) {
+	if (!(await confirm("Write it?", { defaultYes: true }))) {
 		log("Cancelled. Nothing was written.");
 		return false;
 	}
@@ -368,7 +375,7 @@ export async function setupClient({
 	if (client === "claude" && scope === "project") log("Claude Code asks you to approve a project's MCP servers the first time it sees one.");
 	if (client === "codex" && scope === "project") log("Codex only reads a project's .codex/config.toml in a project you have marked as trusted.");
 
-	if (await confirm("\nSet up OAuth for this instance now? [Y/n] ", { defaultYes: true })) {
+	if (await confirm("Set up OAuth for this instance now?", { defaultYes: true })) {
 		await runOAuth(instance);
 	} else {
 		log(`Run this when you are ready: ${bridge.command === "node" ? `node "${bridge.args[0]}"` : "npx sn-mcp-bridge"} setup-oauth ${instance}`);

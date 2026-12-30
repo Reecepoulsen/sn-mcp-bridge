@@ -1,75 +1,77 @@
 /**
- * Terminal prompts shared by the setup commands. They write to stderr so stdout stays clean, and
- * closed input counts as no answer.
+ * Terminal prompts shared by the setup commands. They draw on stderr so stdout stays clean. The
+ * prompt library is loaded on first use, so the MCP server itself never imports it.
  */
 
-import readline from "node:readline";
-import { Writable } from "node:stream";
+const clack = () => import("@clack/prompts");
+const output = process.stderr;
+
+/** The person pressed Ctrl+C or Escape at a question. */
+export class Cancelled extends Error {
+	constructor() {
+		super("Cancelled.");
+		this.name = "Cancelled";
+	}
+}
 
 /**
  * @name askValue
- * @description Asks for a line of text on the terminal. A secret is not echoed. Closed input is empty.
+ * @description Asks for a line of text on the terminal. A secret is masked. Cancelling throws.
  * @param {string} question - The prompt to show
  * @param {object} [options]
  * @param {boolean} [options.secret] - Hide what is typed
+ * @param {string} [options.placeholder] - Hint shown while nothing is typed
+ * @param {function} [options.validate] - Says what is wrong with an answer, or returns undefined
  * @returns {Promise<string>}
  */
-export function askValue(question, { secret = false } = {}) {
-	const output = new Writable({
-		write(chunk, encoding, done) {
-			if (!secret || !this.hidden) process.stderr.write(chunk, encoding);
-			done();
-		},
-	});
-	const prompt = readline.createInterface({ input: process.stdin, output, terminal: Boolean(process.stdin.isTTY) });
-	return new Promise((resolve) => {
-		prompt.on("close", () => resolve(""));
-		prompt.question(question, (answer) => {
-			output.hidden = false;
-			if (secret) process.stderr.write("\n");
-			resolve(answer);
-			prompt.close();
-		});
-		output.hidden = true;
-	});
+export async function askValue(question, { secret = false, placeholder, validate } = {}) {
+	const { text, password, isCancel } = await clack();
+	const check = validate && ((value) => validate(value ?? ""));
+	const answer = secret
+		? await password({ message: question, validate: check, output })
+		: await text({ message: question, placeholder, validate: check, output });
+	if (isCancel(answer)) throw new Cancelled();
+	return answer ?? "";
 }
 
 /**
  * @name askToConfirm
- * @description Asks a yes/no question on the terminal. Closed input is no.
- * @param {string} question - The question to show, ending in the [y/N] or [Y/n] hint
+ * @description Asks a yes/no question on the terminal. Cancelling is no.
+ * @param {string} question - The question to show
  * @param {object} [options]
- * @param {boolean} [options.defaultYes] - Whether an empty answer means yes
+ * @param {boolean} [options.defaultYes] - Whether the question starts on yes
  * @returns {Promise<boolean>}
  */
-export function askToConfirm(question, { defaultYes = false } = {}) {
-	const prompt = readline.createInterface({ input: process.stdin, output: process.stderr });
-	return new Promise((resolve) => {
-		prompt.on("close", () => resolve(false));
-		prompt.question(question, (answer) => {
-			const text = answer.trim();
-			resolve(text ? /^y(es)?$/i.test(text) : defaultYes);
-			prompt.close();
-		});
-	});
+export async function askToConfirm(question, { defaultYes = false } = {}) {
+	const { confirm, isCancel } = await clack();
+	const answer = await confirm({ message: question, initialValue: defaultYes, output });
+	return !isCancel(answer) && answer;
 }
 
 /**
  * @name askChoice
- * @description Shows a numbered list and asks for one. An empty answer picks the first. The answer
- * can be the number or the value itself. Anything else asks again.
+ * @description Shows a list to move through with the arrow keys, starting on the first. Cancelling throws.
  * @param {string} question - The heading to show
- * @param {Array<{ value: string, label: string }>} options - The choices
- * @returns {Promise<string>} The chosen value, or "" when input closed
+ * @param {Array<{ value: string, label: string, hint?: string }>} options - The choices
+ * @returns {Promise<string>} The chosen value
  */
 export async function askChoice(question, options) {
-	const list = options.map((option, index) => `  ${index + 1}) ${option.label}`).join("\n");
-	for (;;) {
-		const answer = (await askValue(`${question}\n${list}\nChoice [1]: `)).trim().toLowerCase();
-		if (process.stdin.readableEnded && !answer) return "";
-		if (!answer) return options[0].value;
-		const picked = options[Number(answer) - 1] || options.find((option) => option.value === answer);
-		if (picked) return picked.value;
-		process.stderr.write(`"${answer}" is not one of the choices.\n`);
-	}
+	const { select, isCancel } = await clack();
+	const answer = await select({ message: question, options, output });
+	if (isCancel(answer)) throw new Cancelled();
+	return answer;
+}
+
+/**
+ * @name showBusy
+ * @description Shows a spinner while work is under way. Nothing is drawn when stderr is not a terminal.
+ * @param {string} label - What is being done
+ * @returns {Promise<function>} Ends the spinner; pass false when the work failed
+ */
+export async function showBusy(label) {
+	if (!output.isTTY) return () => {};
+	const { spinner } = await clack();
+	const spin = spinner({ output });
+	spin.start(label);
+	return (ok = true) => (ok ? spin.stop(label) : spin.error(label));
 }

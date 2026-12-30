@@ -261,7 +261,7 @@ test("asks the questions it was not given, in order, and offers a default name",
 	const { asked } = await run({ answers: { choose: ["codex", "project"] } });
 	assert.match(asked[0], /Which client/);
 	assert.match(asked[1], /scoped to the project or to the user/);
-	assert.match(asked[2], /Name for this connection \[sn_mydev01\]/);
+	assert.match(asked[2], /Name for this connection/);
 });
 
 test("an unknown client or scope is an error before anything is asked or written", async () => {

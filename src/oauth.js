@@ -397,20 +397,28 @@ function writeCache(key, record) {
 }
 
 /**
+ * @name browserCommand
+ * @description The program that opens a URL on a platform. Windows does not go through `cmd /c start`,
+ * since the shell would split the address at each `&`.
+ * @param {string} url - The URL to open
+ * @param {string} [platform] - process.platform
+ * @returns {[string, string[]]} The program and its arguments
+ */
+export function browserCommand(url, platform = process.platform) {
+	if (platform === "darwin") return ["open", [url]];
+	if (platform === "win32") return ["rundll32", ["url.dll,FileProtocolHandler", url]];
+	return ["xdg-open", [url]];
+}
+
+/**
  * @name openBrowser
  * @description Best-effort launch of the platform's default browser. Failures are non-fatal since
  * the URL is also printed to stderr for manual use.
  * @param {string} url - The URL to open
  */
 function openBrowser(url) {
-	const [command, args] = process.platform === "darwin"
-		? ["open", [url]]
-		: process.platform === "win32"
-			? ["cmd", ["/c", "start", "", url]]
-			: ["xdg-open", [url]];
-
 	try {
-		const child = spawn(command, args, { detached: true, stdio: "ignore" });
+		const child = spawn(...browserCommand(url), { detached: true, stdio: "ignore" });
 		child.on("error", () => {});
 		child.unref();
 	} catch {

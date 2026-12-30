@@ -1,6 +1,6 @@
 {
   "name": "sn-mcp-bridge",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "description": "Lightweight MCP server for the ServiceNow Table API",
   "type": "module",
   "bin": {
@@ -24,7 +24,7 @@
     "url": "https://github.com/Reecepoulsen/sn-mcp-bridge/issues"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=20.12.0"
   },
   "files": [
     "src",
@@ -32,6 +32,7 @@
     "LICENSE"
   ],
   "dependencies": {
+    "@clack/prompts": "^1.9.1",
     "@modelcontextprotocol/sdk": "^1.12.0",
     "zod": "^3.24.0"
   }

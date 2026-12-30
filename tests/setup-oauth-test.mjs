@@ -5,6 +5,7 @@
  */
 
 import assert from "node:assert/strict";
+import { Cancelled } from "../src/prompts.js";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -136,7 +137,7 @@ test("uses the SDK app: asks for the code hidden, saves it with no secret, creat
 	assert.equal(providers[0].clientId, SDK_CLIENT_ID);
 	assert.equal(providers[0].redirectUri, SDK_REDIRECT_URI);
 	assert.equal(providers[0].clientSecret, undefined);
-	assert.deepEqual(questions, [{ question: "Authorization code: ", secret: true }]);
+	assert.deepEqual(questions, [{ question: "Authorization code", secret: true }]);
 	assert.deepEqual(readStoredOAuth(mock.url), { clientId: SDK_CLIENT_ID, redirectUri: SDK_REDIRECT_URI });
 	assert.ok(mock.requests.length > 0 && mock.requests.every((r) => r.authorization === "Bearer t"));
 	assert.equal(mock.requests.some((r) => r.method !== "GET" && r.pathname !== "/sys.scripts.do"), false);
@@ -222,6 +223,17 @@ test("a token that fails the REST check saves nothing and explains the missing a
 	await assert.rejects(run(mock.url, { log: (line) => lines.push(line), createProvider: () => ({ getAccessToken: async () => "", authorizeWithCode: async () => {}, invalidate() {} }) }));
 	assert.equal(readStoredOAuth(mock.url), null);
 	assert.match(lines.join("\n"), /SDK OAuth application/);
+});
+
+test("cancelling at the code prompt saves nothing and is not reported as a failed setup", async (t) => {
+	const mock = await mockInstance();
+	t.after(mock.close);
+	fresh();
+	const lines = [];
+
+	await assert.rejects(run(mock.url, { log: (line) => lines.push(line), prompt: async () => { throw new Cancelled(); } }), Cancelled);
+	assert.equal(readStoredOAuth(mock.url), null);
+	assert.equal(/Setup failed/.test(lines.join("\n")), false);
 });
 
 // ── The provider itself ─────────────────────────────────────────────────────

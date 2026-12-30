@@ -14,7 +14,7 @@ import path from "node:path";
 import { SnClient, formatScriptResult } from "./sn-client.js";
 import { OAuthProvider, DEFAULT_REDIRECT_URI, SDK_CLIENT_ID, SDK_REDIRECT_URI, CACHE_DIR } from "./oauth.js";
 import { cleanupConfigs } from "./cleanup-config.js";
-import { askValue, askToConfirm } from "./prompts.js";
+import { askValue, askToConfirm, showBusy, Cancelled } from "./prompts.js";
 
 export const CONFIG_FILE = path.join(CACHE_DIR, "config.json");
 
@@ -56,7 +56,16 @@ export function normalizeInstance(input) {
  * @returns {Promise<string>} The text the person typed
  */
 export function askForInstance() {
-	return askValue("Which ServiceNow instance? (e.g. mydev01 or https://mydev01.service-now.com): ");
+	return askValue("Which ServiceNow instance?", {
+		placeholder: "mydev01 or https://mydev01.service-now.com",
+		validate: (value) => {
+			try {
+				normalizeInstance(value);
+			} catch {
+				return "Enter an instance name, host or URL";
+			}
+		},
+	});
 }
 
 /**
@@ -151,6 +160,7 @@ async function warnAboutAppSettings(client, clientId, log) {
  * @param {function} [options.prompt] - Asks the user for a value, hiding it for a secret; resolves to a string
  * @param {function} [options.createProvider] - Builds the OAuth token provider
  * @param {function} [options.log] - Writes a line of progress
+ * @param {function} [options.busy] - Shows work under way; resolves to a function that ends it
  * @param {boolean} [options.isInteractive] - Whether a person is at a terminal to paste the code
  * @param {string} [options.cwd] - Project directory whose MCP configs can be cleaned up
  * @param {string} [options.entry] - Path of the running entry script
@@ -166,6 +176,7 @@ export async function setupOAuth({
 	prompt = askValue,
 	createProvider = (settings) => new OAuthProvider(settings),
 	log = console.error,
+	busy = showBusy,
 	isInteractive = Boolean(process.stdin.isTTY && process.stderr.isTTY),
 	cwd = process.cwd(),
 	entry = process.argv[1],
@@ -202,28 +213,51 @@ export async function setupOAuth({
 			const renew = stored ? await tokenProvider.getAccessToken().then(() => false, () => true) : true;
 			if (renew) {
 				log("\nYour browser will open so you can approve access (including MFA). ServiceNow then shows an authorization code: copy it and paste it below.\n");
-				await tokenProvider.authorizeWithCode(async (url) => {
-					log(`If the browser does not open, visit:\n${url}\n`);
-					return prompt("Authorization code: ", { secret: true });
-				});
+				let done;
+				try {
+					await tokenProvider.authorizeWithCode(async (url) => {
+						log(`If the browser does not open, visit:\n${url}\n`);
+						const code = await prompt("Authorization code", { secret: true, validate: (value) => value.trim() ? undefined : "Paste the code from the browser" });
+						done = await busy("Exchanging the code for a token");
+						return code;
+					});
+				} catch (error) {
+					done?.(false);
+					throw error;
+				}
+				done?.();
 			}
 		} else if (!stored) {
 			log("\nYour browser will open so you can approve access (including MFA). Waiting for you…");
 		}
 
-		const who = await oauth.get("/api/now/table/sys_user", { sysparm_query: "sys_id=javascript:gs.getUserID()", sysparm_fields: "user_name" });
-		const authorizedUser = who.result?.[0]?.user_name;
-		const restricted = await warnAboutAppSettings(oauth, settings.clientId, log);
-		const sessionWorks = await assertScriptRuns(oauth).then(() => true, (error) => {
-			log(`Warning: the token works for REST calls, but not for UI sessions, so execute_script and the log tools will not work yet. OAuth is still saved.${restricted ? ` The Scope Restriction above is the likely cause. After fixing it, delete this instance's entry from ${CONFIG_FILE} and ~/.sn-mcp-bridge/tokens.json, then run this again.` : ""}\n  ${error.message}`);
-			return false;
-		});
+		// An app with a secret may still open the browser from inside these requests, which prints as it
+		// goes, so only the code flow gets a spinner. Warnings wait until it has stopped.
+		const notes = [];
+		const note = (line) => notes.push(line);
+		const done = usesCode ? await busy("Checking the connection") : () => {};
+		let authorizedUser;
+		let sessionWorks;
+		let checked = false;
+		try {
+			const who = await oauth.get("/api/now/table/sys_user", { sysparm_query: "sys_id=javascript:gs.getUserID()", sysparm_fields: "user_name" });
+			authorizedUser = who.result?.[0]?.user_name;
+			const restricted = await warnAboutAppSettings(oauth, settings.clientId, note);
+			sessionWorks = await assertScriptRuns(oauth).then(() => true, (error) => {
+				note(`Warning: the token works for REST calls, but not for UI sessions, so execute_script and the log tools will not work yet. OAuth is still saved.${restricted ? ` The Scope Restriction above is the likely cause. After fixing it, delete this instance's entry from ${CONFIG_FILE} and ~/.sn-mcp-bridge/tokens.json, then run this again.` : ""}\n  ${error.message}`);
+				return false;
+			});
+			checked = true;
+		} finally {
+			done(checked);
+			notes.forEach((line) => log(line));
+		}
 
 		if (!stored) writeStoredOAuth(instance, settings);
 		if (authorizedUser) log(`Approved as "${authorizedUser}". The bridge will act as that user.`);
 		log(`OAuth is set up${sessionWorks ? " and tested" : " (REST tools only; see the warning above)"}.${stored ? "" : ` The settings are saved to ${CONFIG_FILE}.`} Restart or reconnect the MCP server to use it.`);
 	} catch (error) {
-		if (stored) throw error;
+		if (stored || error instanceof Cancelled) throw error;
 		log(usesCode
 			? `Setup failed and nothing was saved. If the error mentions invalid_client, this instance may not have ServiceNow's SDK OAuth application (it comes with the ServiceNow IDE Runtime Services plugin). In that case register your own OAuth app (see the README) and run this again with SN_<INSTANCE>_CLIENT_ID and SN_<INSTANCE>_CLIENT_SECRET set.`
 			: `Setup failed and nothing was saved. Check that the Client ID and Client Secret match your app, that its Redirect URL is exactly ${redirectUri}, and that it is active.`);

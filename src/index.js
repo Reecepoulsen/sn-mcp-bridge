@@ -11,8 +11,26 @@ import { ok, tableParams } from "./mcp-helpers.js";
 import { setupOAuth, setupOAuthCommand, readStoredOAuth, normalizeInstance, askForInstance, CONFIG_FILE } from "./setup-oauth.js";
 import { setupClient, parseSetupArgs } from "./setup-client.js";
 import { registerDevContextTools } from "./code_management_and_migration/dev-context.js";
+import { answerCli, VERSION } from "./help.js";
+import { Cancelled } from "./prompts.js";
 
 // ── Config ──────────────────────────────────────────────────────────────────
+
+const answer = answerCli(process.argv.slice(2), { hasInstance: Boolean(process.env.SN_INSTANCE), isInteractive: Boolean(process.stdin.isTTY) });
+if (answer) {
+	(answer.code ? console.error : console.log)(answer.text);
+	process.exit(answer.code);
+}
+
+/**
+ * @name fail
+ * @description Ends a terminal command with its error.
+ * @param {Error} error - What went wrong
+ */
+function fail(error) {
+	console.error(error instanceof Cancelled ? error.message : `sn-mcp-bridge: ${error.message}`);
+	process.exit(1);
+}
 
 // `sn-mcp-bridge setup [claude|codex|vscode|cursor] [instance]` adds the bridge to a client's MCP
 // config. It is a one-off terminal command, so it runs before the server's own config is read.
@@ -21,8 +39,7 @@ if (process.argv[2] === "setup") {
 		const done = await setupClient(parseSetupArgs(process.argv.slice(3)));
 		process.exit(done ? 0 : 1);
 	} catch (error) {
-		console.error(`sn-mcp-bridge: ${error.message}`);
-		process.exit(1);
+		fail(error);
 	}
 }
 
@@ -36,8 +53,7 @@ if (isSetup) {
 		const typed = process.argv[3] || instanceURL || (process.stdin.isTTY ? await askForInstance() : "");
 		instanceURL = typed ? normalizeInstance(typed) : undefined;
 	} catch (error) {
-		console.error(`sn-mcp-bridge: ${error.message}`);
-		process.exit(1);
+		fail(error);
 	}
 }
 
@@ -76,8 +92,7 @@ if (isSetup) {
 		const done = await setupOAuth({ instance: instanceURL, clientId: envFor("CLIENT_ID"), clientSecret: envFor("CLIENT_SECRET"), redirectUri: envFor("REDIRECT_URI") });
 		process.exit(done ? 0 : 1);
 	} catch (error) {
-		console.error(`sn-mcp-bridge: ${error.message}`);
-		process.exit(1);
+		fail(error);
 	}
 }
 
@@ -159,7 +174,7 @@ const basicAuthInstructions = tokenProvider ? [] : [
 	"Do not run it yourself: it walks them through registering an OAuth application and requires them to approve access.",
 ];
 const server = new McpServer(
-	{ name: "sn-mcp-bridge", version: "1.7.0" },
+	{ name: "sn-mcp-bridge", version: VERSION },
 	{
 		instructions: [
 			"ServiceNow is a record-based development platform. All development artifacts — script includes, business rules, client scripts, UI actions, ACLs, UI policies, scheduled jobs, and more — are records in system tables. Creating, reading, updating, and deleting these records through the CRUD tools IS how you develop on the platform. There is no separate 'code layer'; the Table API is the development API.",

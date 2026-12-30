@@ -209,7 +209,7 @@ async function removeStoredSecrets({ instance, cwd, confirm, log, run }) {
 	log("Deleting cannot be undone. Anything else on this machine that uses them, such as another project, will stop working,");
 	log("and you would need to store them again to rerun setup from scratch.\n");
 
-	if (!(await confirm("Delete them from secretless-ai? [y/N] "))) {
+	if (!(await confirm("Delete them from secretless-ai?"))) {
 		log("Left your stored secrets in place.");
 		return;
 	}
@@ -254,7 +254,7 @@ export async function cleanupConfigs({ instance, cwd, entry, confirm, log, run =
 	log("\nNo backup is kept. To go back to Basic Auth you would have to add the credentials again.");
 	log("Global configs and your shell profile are not touched.\n");
 
-	if (!(await confirm("Apply these changes? [y/N] "))) {
+	if (!(await confirm("Apply these changes?"))) {
 		log("Left your config files unchanged.");
 		return false;
 	}
